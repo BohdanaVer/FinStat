@@ -31,3 +31,7 @@ Thumbs.db
 
 # Word temp files
 ~$*
+*.docx
+
+# Claude Code internal files
+.claude/
