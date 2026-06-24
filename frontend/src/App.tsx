@@ -2,7 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import LoginPage from './pages/LoginPage';
-import AsuPage from './pages/AsuPage';
+import ImportPage from './pages/ImportPage';
 import HrPage from './pages/HrPage';
 import AdminUsersPage from './pages/AdminUsersPage';
 
@@ -17,7 +17,7 @@ export default function App() {
             path="/asu"
             element={
               <ProtectedRoute allowedRoles={['ASU', 'ADMIN']}>
-                <AsuPage />
+                <ImportPage />
               </ProtectedRoute>
             }
           />

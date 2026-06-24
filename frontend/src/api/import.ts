@@ -1,0 +1,108 @@
+import api from './auth';
+
+export interface PreviewResponse {
+  rows: string[][];
+  suggestedHeaderRowIndex: number;
+}
+
+export interface ExactMatch {
+  rawHeader: string;
+  systemKey: string;
+  shortName: string;
+}
+
+export interface FuzzyMatch {
+  rawHeader: string;
+  suggestedSystemKey: string;
+  suggestedShortName: string;
+  similarity: number;
+}
+
+export interface TriageResponse {
+  exactMatches: ExactMatch[];
+  fuzzyMatches: FuzzyMatch[];
+  unmapped: string[];
+}
+
+export interface SaveMappingRequest {
+  tableTypeId: number;
+  headerRowIndex: number;
+  mappings: Record<string, string>;
+}
+
+export interface DictionaryVariableDto {
+  id: number;
+  systemKey: string;
+  shortName: string;
+  dataType: string;
+}
+
+export interface MappingRuleDto {
+  id: string;
+  rawExcelHeader: string;
+  systemKey: string;
+  shortName: string;
+}
+
+export interface MedicalCaseDto {
+  id: string;
+  idEmz: string;
+  reportYear: number | null;
+  reportMonth: number | null;
+  packageCode: string | null;
+  serviceCode: string | null;
+  treatmentDuration: number | null;
+  interventionsCodes: string[] | null;
+  mainDiagnosis: string | null;
+  doctorName: string | null;
+  reportPayableAmount: number | null;
+  esoDate: string | null;
+  dynamicData: Record<string, unknown>;
+}
+
+export interface TableTypeDto {
+  id: number;
+  name: string;
+  code: string;
+}
+
+export const PERERAKHUNOK_CODE = 'PERERAKHUNOK';
+
+export const getTableTypes = () =>
+  api.get<TableTypeDto[]>('/import/table-types');
+
+export const previewExcel = (file: File) => {
+  const form = new FormData();
+  form.append('file', file);
+  return api.post<PreviewResponse>('/import/preview', form);
+};
+
+export const triageExcel = (file: File, tableTypeId: number, headerRowIndex: number) => {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('tableTypeId', String(tableTypeId));
+  form.append('headerRowIndex', String(headerRowIndex));
+  return api.post<TriageResponse>('/import/triage', form);
+};
+
+export const saveMapping = (file: File, request: SaveMappingRequest) => {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('request', new Blob([JSON.stringify(request)], { type: 'application/json' }));
+  return api.post<void>('/import/mapping', form);
+};
+
+export const getDictionary = () =>
+  api.get<DictionaryVariableDto[]>('/import/dictionary');
+
+export const createDictionaryVariable = (shortName: string, dataType: string) =>
+  api.post<DictionaryVariableDto>('/import/dictionary', { shortName, dataType });
+
+export const getMappingRules = (tableTypeId: number) =>
+  api.get<MappingRuleDto[]>('/import/mapping-rules', { params: { tableTypeId } });
+
+export const deleteMappingRule = (id: string) =>
+  api.delete(`/import/mapping-rules/${id}`);
+
+export const getMedicalCases = () =>
+  api.get<MedicalCaseDto[]>('/import/cases');

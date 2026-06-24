@@ -1,0 +1,28 @@
+package com.finstat.backend.import_excel;
+
+import com.finstat.backend.import_excel.dto.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.List;
+import java.util.UUID;
+
+public interface ImportService {
+
+    List<TableTypeDto> getTableTypes();
+
+    PreviewResponse preview(MultipartFile file);
+
+    TriageResponse triage(MultipartFile file, Integer tableTypeId, int headerRowIndex);
+
+    void saveMapping(MultipartFile file, SaveMappingRequest request);
+
+    List<DictionaryVariableDto> getDictionary();
+
+    DictionaryVariableDto createDictionaryVariable(CreateDictionaryVariableRequest request);
+
+    List<MappingRuleDto> getMappingRules(Integer tableTypeId);
+
+    void deleteMappingRule(UUID id);
+
+    List<MedicalCaseDto> getMedicalCases();
+}
