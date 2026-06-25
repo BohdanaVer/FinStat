@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import ImportPreviewStep from '../components/import/ImportPreviewStep';
 import ImportMappingStep from '../components/import/ImportMappingStep';
-import MedicalCasesTable from '../components/import/MedicalCasesTable';
+import MedicalCasesTable, { type TableState } from '../components/import/MedicalCasesTable';
 import MappingManagementScreen from '../components/import/MappingManagementScreen';
 
 type Tab = 'import' | 'cases' | 'mapping';
@@ -22,6 +22,7 @@ export default function ImportPage() {
   const [tab, setTab] = useState<Tab>('import');
   const [step, setStep] = useState<Step>(0);
   const [wizard, setWizard] = useState<WizardState | null>(null);
+  const [tableState, setTableState] = useState<TableState | undefined>(undefined);
 
   const handleLogout = () => { logout(); navigate('/login'); };
 
@@ -108,6 +109,7 @@ export default function ImportPage() {
                 tableTypeId={wizard.tableTypeId}
                 tableTypeCode={wizard.tableTypeCode}
                 onDone={handleMappingDone}
+                onCancel={resetImport}
               />
             )}
 
@@ -122,13 +124,15 @@ export default function ImportPage() {
                     Імпортувати ще один файл
                   </button>
                 </div>
-                <MedicalCasesTable />
+                <MedicalCasesTable tableState={tableState} onTableStateChange={setTableState} />
               </div>
             )}
           </div>
         )}
 
-        {tab === 'cases' && <MedicalCasesTable />}
+        {tab === 'cases' && (
+          <MedicalCasesTable tableState={tableState} onTableStateChange={setTableState} />
+        )}
         {tab === 'mapping' && <MappingManagementScreen />}
       </main>
     </div>

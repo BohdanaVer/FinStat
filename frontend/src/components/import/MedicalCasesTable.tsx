@@ -1,21 +1,70 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   useReactTable,
   getCoreRowModel,
   flexRender,
   type ColumnDef,
   type VisibilityState,
+  type SortingState,
 } from '@tanstack/react-table';
 import * as XLSX from 'xlsx';
-import { getMedicalCases, getDictionary, type MedicalCaseDto, type DictionaryVariableDto } from '../../api/import';
+import {
+  getMedicalCases,
+  getDictionary,
+  type MedicalCaseDto,
+  type DictionaryVariableDto,
+  type MedicalCasePage,
+} from '../../api/import';
 
-const TECHNICAL_KEYS = new Set(['packageCode', 'serviceCode', 'interventionsCodes', 'id', 'idEmz']);
+const MONTHS = [
+  'Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень',
+  'Липень', 'Серпень', 'Вересень', 'Жовтень', 'Листопад', 'Грудень',
+];
 
-export default function MedicalCasesTable() {
+const SORTABLE_COLS = new Set([
+  'reportYear', 'reportMonth', 'doctorName', 'packageCode', 'reportPayableAmount', 'esoDate',
+]);
+
+const CURRENT_YEAR = new Date().getFullYear();
+const YEAR_OPTIONS = Array.from({ length: 6 }, (_, i) => CURRENT_YEAR - i);
+
+export interface TableState {
+  year: number;
+  month: number;
+  doctorName: string;
+  packageCode: string;
+  mainDiagnosis: string;
+  page: number;
+  sortBy: string;
+  sortDir: 'asc' | 'desc';
+}
+
+interface Props {
+  tableState?: TableState;
+  onTableStateChange?: (s: TableState) => void;
+}
+
+export default function MedicalCasesTable({ tableState, onTableStateChange }: Props) {
+  const [gateYear, setGateYear] = useState<number>(tableState?.year ?? CURRENT_YEAR);
+  const [gateMonth, setGateMonth] = useState<number>(tableState?.month ?? new Date().getMonth() + 1);
+  const [loaded, setLoaded] = useState(false);
+
+  const [pageMeta, setPageMeta] = useState<Omit<MedicalCasePage, 'content'> | null>(null);
   const [cases, setCases] = useState<MedicalCaseDto[]>([]);
   const [dictionary, setDictionary] = useState<DictionaryVariableDto[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const [filters, setFilters] = useState({
+    doctorName: tableState?.doctorName ?? '',
+    packageCode: tableState?.packageCode ?? '',
+    mainDiagnosis: tableState?.mainDiagnosis ?? '',
+  });
+  const [page, setPage] = useState(tableState?.page ?? 0);
+  const [sorting, setSorting] = useState<SortingState>(
+    tableState ? [{ id: tableState.sortBy, desc: tableState.sortDir === 'desc' }] : [{ id: 'reportYear', desc: true }]
+  );
+
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({
     packageCode: false,
     serviceCode: false,
@@ -24,14 +73,75 @@ export default function MedicalCasesTable() {
     idEmz: false,
   });
 
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
-    Promise.all([getMedicalCases(), getDictionary()])
-      .then(([casesRes, dictRes]) => {
-        setCases(casesRes.data);
-        setDictionary(dictRes.data);
-      })
-      .finally(() => setLoading(false));
+    getDictionary().then(({ data }) => setDictionary(data));
   }, []);
+
+  const fetchData = useCallback((
+    year: number, month: number,
+    f: typeof filters, pg: number, sort: SortingState
+  ) => {
+    setLoading(true);
+    const sortCol = sort[0] ?? { id: 'reportYear', desc: true };
+    getMedicalCases({
+      year, month,
+      doctorName: f.doctorName || undefined,
+      packageCode: f.packageCode || undefined,
+      mainDiagnosis: f.mainDiagnosis || undefined,
+      page: pg,
+      size: 50,
+      sortBy: sortCol.id,
+      sortDir: sortCol.desc ? 'desc' : 'asc',
+    }).then(({ data }) => {
+      setCases(data.content);
+      setPageMeta({ totalElements: data.totalElements, totalPages: data.totalPages, page: data.page, size: data.size });
+    }).finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    fetchData(gateYear, gateMonth, filters, page, sorting);
+  }, [loaded, gateYear, gateMonth, page, sorting]);
+
+  const handleFilterChange = (key: keyof typeof filters, value: string) => {
+    const next = { ...filters, [key]: value };
+    setFilters(next);
+    setPage(0);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      if (loaded) fetchData(gateYear, gateMonth, next, 0, sorting);
+    }, 300);
+  };
+
+  const handleLoad = () => {
+    setPage(0);
+    setLoaded(true);
+    fetchData(gateYear, gateMonth, filters, 0, sorting);
+    onTableStateChange?.({
+      year: gateYear, month: gateMonth,
+      doctorName: filters.doctorName,
+      packageCode: filters.packageCode,
+      mainDiagnosis: filters.mainDiagnosis,
+      page: 0,
+      sortBy: sorting[0]?.id ?? 'reportYear',
+      sortDir: sorting[0]?.desc ? 'desc' : 'asc',
+    });
+  };
+
+  const handleSortToggle = (colId: string) => {
+    if (!SORTABLE_COLS.has(colId)) return;
+    setSorting((prev) => {
+      const cur = prev[0];
+      const next: SortingState = cur?.id === colId
+        ? [{ id: colId, desc: !cur.desc }]
+        : [{ id: colId, desc: true }];
+      setPage(0);
+      if (loaded) fetchData(gateYear, gateMonth, filters, 0, next);
+      return next;
+    });
+  };
 
   const keyToShortName = useMemo(() => {
     const map: Record<string, string> = {};
@@ -82,6 +192,9 @@ export default function MedicalCasesTable() {
     state: { columnVisibility },
     onColumnVisibilityChange: setColumnVisibility,
     getCoreRowModel: getCoreRowModel(),
+    manualPagination: true,
+    manualSorting: true,
+    rowCount: pageMeta?.totalElements ?? 0,
   });
 
   const exportToExcel = () => {
@@ -94,83 +207,180 @@ export default function MedicalCasesTable() {
         return cell ? cell.getValue() : '';
       })
     );
-
     const ws = XLSX.utils.aoa_to_sheet([visibleHeaders, ...visibleRows]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Звіт');
     XLSX.writeFile(wb, 'medical_cases.xlsx');
   };
 
-  if (loading) return <p className="text-sm text-gray-400">Завантаження...</p>;
+  const sortIndicator = (colId: string) => {
+    if (!SORTABLE_COLS.has(colId)) return null;
+    const cur = sorting[0];
+    if (cur?.id !== colId) return <span className="ml-1 text-gray-300">↕</span>;
+    return <span className="ml-1">{cur.desc ? '↓' : '↑'}</span>;
+  };
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-gray-700">Медичні епізоди ({cases.length})</h2>
-        <div className="flex gap-2">
-          <button
-            onClick={() => setSidebarOpen(!sidebarOpen)}
-            className="text-xs px-3 py-1.5 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50"
+      {/* Gate: рік / місяць */}
+      <div className="flex items-end gap-3 flex-wrap">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-gray-500">Рік</label>
+          <select
+            value={gateYear}
+            onChange={(e) => setGateYear(Number(e.target.value))}
+            className="text-xs border border-gray-300 rounded-lg px-2 py-1.5"
           >
-            Налаштування колонок
-          </button>
-          <button
-            onClick={exportToExcel}
-            className="text-xs px-3 py-1.5 bg-green-600 text-white rounded-lg hover:bg-green-700"
-          >
-            Завантажити в Excel
-          </button>
+            {YEAR_OPTIONS.map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
         </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-gray-500">Місяць</label>
+          <select
+            value={gateMonth}
+            onChange={(e) => setGateMonth(Number(e.target.value))}
+            className="text-xs border border-gray-300 rounded-lg px-2 py-1.5"
+          >
+            {MONTHS.map((m, i) => <option key={i + 1} value={i + 1}>{m}</option>)}
+          </select>
+        </div>
+        <button
+          onClick={handleLoad}
+          className="text-xs px-4 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+        >
+          Завантажити
+        </button>
       </div>
 
-      <div className="flex gap-4">
-        {sidebarOpen && (
-          <aside className="w-56 border border-gray-200 rounded-xl p-3 flex flex-col gap-1 bg-white shrink-0 self-start">
-            <p className="text-xs font-semibold text-gray-500 mb-1">Видимість колонок</p>
-            {table.getAllLeafColumns().map((col) => (
-              <label key={col.id} className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={col.getIsVisible()}
-                  onChange={col.getToggleVisibilityHandler()}
-                  className="rounded"
-                />
-                {typeof col.columnDef.header === 'string' ? col.columnDef.header : col.id}
-              </label>
-            ))}
-          </aside>
-        )}
+      {!loaded && (
+        <p className="text-sm text-gray-400 text-center py-10">
+          Оберіть рік і місяць та натисніть «Завантажити»
+        </p>
+      )}
 
-        <div className="overflow-x-auto flex-1 border border-gray-200 rounded-xl">
-          <table className="text-xs w-full border-collapse">
-            <thead className="bg-gray-50 sticky top-0">
-              {table.getHeaderGroups().map((hg) => (
-                <tr key={hg.id}>
-                  {hg.headers.map((header) => (
-                    <th key={header.id} className="px-3 py-2 text-left font-medium text-gray-600 border-b border-gray-200 whitespace-nowrap">
-                      {flexRender(header.column.columnDef.header, header.getContext())}
-                    </th>
-                  ))}
-                </tr>
-              ))}
-            </thead>
-            <tbody>
-              {table.getRowModel().rows.map((row) => (
-                <tr key={row.id} className="hover:bg-gray-50 border-b border-gray-100">
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id} className="px-3 py-1.5 text-gray-700 whitespace-nowrap max-w-[200px] truncate">
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {cases.length === 0 && (
-            <p className="text-center text-sm text-gray-400 py-10">Дані відсутні</p>
-          )}
-        </div>
-      </div>
+      {loaded && (
+        <>
+          {/* Filters */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <input
+              placeholder="Лікар"
+              value={filters.doctorName}
+              onChange={(e) => handleFilterChange('doctorName', e.target.value)}
+              className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 w-44"
+            />
+            <input
+              placeholder="Код пакету"
+              value={filters.packageCode}
+              onChange={(e) => handleFilterChange('packageCode', e.target.value)}
+              className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 w-36"
+            />
+            <input
+              placeholder="Діагноз"
+              value={filters.mainDiagnosis}
+              onChange={(e) => handleFilterChange('mainDiagnosis', e.target.value)}
+              className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 w-36"
+            />
+            <div className="ml-auto flex gap-2">
+              <button
+                onClick={() => setSidebarOpen(!sidebarOpen)}
+                className="text-xs px-3 py-1.5 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50"
+              >
+                Налаштування колонок
+              </button>
+              <button
+                onClick={exportToExcel}
+                className="text-xs px-3 py-1.5 bg-green-600 text-white rounded-lg hover:bg-green-700"
+              >
+                Завантажити в Excel
+              </button>
+            </div>
+          </div>
+
+          <div className="flex gap-4">
+            {sidebarOpen && (
+              <aside className="w-56 border border-gray-200 rounded-xl p-3 flex flex-col gap-1 bg-white shrink-0 self-start">
+                <p className="text-xs font-semibold text-gray-500 mb-1">Видимість колонок</p>
+                {table.getAllLeafColumns().map((col) => (
+                  <label key={col.id} className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={col.getIsVisible()}
+                      onChange={col.getToggleVisibilityHandler()}
+                      className="rounded"
+                    />
+                    {typeof col.columnDef.header === 'string' ? col.columnDef.header : col.id}
+                  </label>
+                ))}
+              </aside>
+            )}
+
+            <div className="flex flex-col flex-1 gap-3 min-w-0">
+              <div className="flex items-center justify-between text-xs text-gray-500">
+                <span>Всього: {pageMeta?.totalElements ?? 0}</span>
+                {loading && <span className="text-blue-500">Завантаження...</span>}
+              </div>
+
+              <div className="overflow-x-auto border border-gray-200 rounded-xl">
+                <table className="text-xs w-full border-collapse">
+                  <thead className="bg-gray-50 sticky top-0">
+                    {table.getHeaderGroups().map((hg) => (
+                      <tr key={hg.id}>
+                        {hg.headers.map((header) => (
+                          <th
+                            key={header.id}
+                            onClick={() => handleSortToggle(header.id)}
+                            className={`px-3 py-2 text-left font-medium text-gray-600 border-b border-gray-200 whitespace-nowrap ${
+                              SORTABLE_COLS.has(header.id) ? 'cursor-pointer hover:bg-gray-100 select-none' : ''
+                            }`}
+                          >
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                            {sortIndicator(header.id)}
+                          </th>
+                        ))}
+                      </tr>
+                    ))}
+                  </thead>
+                  <tbody>
+                    {table.getRowModel().rows.map((row) => (
+                      <tr key={row.id} className="hover:bg-gray-50 border-b border-gray-100">
+                        {row.getVisibleCells().map((cell) => (
+                          <td key={cell.id} className="px-3 py-1.5 text-gray-700 whitespace-nowrap max-w-50 truncate">
+                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!loading && cases.length === 0 && (
+                  <p className="text-center text-sm text-gray-400 py-10">Дані відсутні</p>
+                )}
+              </div>
+
+              {/* Pagination */}
+              {pageMeta && pageMeta.totalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-gray-600">
+                  <button
+                    onClick={() => setPage((p) => { const next = p - 1; fetchData(gateYear, gateMonth, filters, next, sorting); return next; })}
+                    disabled={page === 0}
+                    className="px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    ← Попередня
+                  </button>
+                  <span>Сторінка {page + 1} з {pageMeta.totalPages}</span>
+                  <button
+                    onClick={() => setPage((p) => { const next = p + 1; fetchData(gateYear, gateMonth, filters, next, sorting); return next; })}
+                    disabled={page >= pageMeta.totalPages - 1}
+                    className="px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    Наступна →
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

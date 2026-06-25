@@ -24,5 +24,5 @@ public interface ImportService {
 
     void deleteMappingRule(UUID id);
 
-    List<MedicalCaseDto> getMedicalCases();
+    MedicalCasePage getMedicalCases(MedicalCaseFilter filter, int page, int size, String sortBy, String sortDir);
 }

@@ -31,4 +31,9 @@ class SplittingService {
         Matcher matcher = CODE_PATTERN.matcher(rawText);
         return matcher.find() ? matcher.group(1) : null;
     }
+
+    String firstToken(String rawText) {
+        if (rawText == null || rawText.isBlank()) return null;
+        return rawText.trim().split("\\s+")[0];
+    }
 }

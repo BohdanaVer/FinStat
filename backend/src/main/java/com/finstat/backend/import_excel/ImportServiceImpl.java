@@ -16,6 +16,12 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -66,6 +72,9 @@ class ImportServiceImpl implements ImportService {
 
         upsertMappingRules(tableType, request.mappings());
 
+        Map<String, String> typeByKey = new HashMap<>();
+        dictionaryRepo.findAll().forEach(v -> typeByKey.put(v.getSystemKey(), v.getDataType()));
+
         List<Map<String, String>> rows = excelParser.parseFromRow(file, request.headerRowIndex());
         Map<String, String> reverseMap = buildReverseMap(request.mappings());
 
@@ -73,9 +82,9 @@ class ImportServiceImpl implements ImportService {
 
         for (Map<String, String> row : rows) {
             if (isAdjustment) {
-                processAdjustmentRow(row, reverseMap);
+                processAdjustmentRow(row, reverseMap, typeByKey);
             } else {
-                processMedicalCaseRow(row, reverseMap);
+                processMedicalCaseRow(row, reverseMap, typeByKey);
             }
         }
     }
@@ -123,9 +132,32 @@ class ImportServiceImpl implements ImportService {
         mappingRuleRepo.deleteById(id);
     }
 
+    private static final Map<String, String> ALLOWED_SORT_FIELDS = Map.of(
+        "reportYear", "reportYear",
+        "reportMonth", "reportMonth",
+        "doctorName", "doctorName",
+        "packageCode", "packageCode",
+        "reportPayableAmount", "reportPayableAmount",
+        "esoDate", "esoDate"
+    );
+
     @Override
-    public List<MedicalCaseDto> getMedicalCases() {
-        return medicalCaseRepo.findAll().stream()
+    public MedicalCasePage getMedicalCases(MedicalCaseFilter filter, int page, int size, String sortBy, String sortDir) {
+        Sort sort = Sort.by(
+            "desc".equalsIgnoreCase(sortDir) ? Sort.Direction.DESC : Sort.Direction.ASC,
+            ALLOWED_SORT_FIELDS.getOrDefault(sortBy, "reportYear")
+        );
+        Pageable pageable = PageRequest.of(page, size, sort);
+
+        Specification<MedicalCase> spec = Specification
+                .where(MedicalCaseSpecs.byYear(filter.year()))
+                .and(MedicalCaseSpecs.byMonth(filter.month()))
+                .and(MedicalCaseSpecs.byDoctorName(filter.doctorName()))
+                .and(MedicalCaseSpecs.byPackageCode(filter.packageCode()))
+                .and(MedicalCaseSpecs.byMainDiagnosis(filter.mainDiagnosis()));
+
+        Page<MedicalCase> result = medicalCaseRepo.findAll(spec, pageable);
+        List<MedicalCaseDto> content = result.getContent().stream()
                 .map(c -> new MedicalCaseDto(
                         c.getId(), c.getIdEmz(), c.getReportYear(), c.getReportMonth(),
                         c.getPackageCode(), c.getServiceCode(), c.getTreatmentDuration(),
@@ -133,11 +165,13 @@ class ImportServiceImpl implements ImportService {
                         c.getReportPayableAmount(), c.getEsoDate(), c.getDynamicData()
                 ))
                 .toList();
+
+        return new MedicalCasePage(content, result.getTotalElements(), result.getTotalPages(), page, size);
     }
 
     // --- Private: Medical Case row (Розшифровка / Звіт) ---
 
-    private void processMedicalCaseRow(Map<String, String> row, Map<String, String> reverseMap) {
+    private void processMedicalCaseRow(Map<String, String> row, Map<String, String> reverseMap, Map<String, String> typeByKey) {
         Map<String, Object> dynamicData = new HashMap<>();
         String idEmz = null;
         Integer reportYear = null;
@@ -165,13 +199,12 @@ class ImportServiceImpl implements ImportService {
                 case "report_year" -> reportYear = parseIntSafe(rawValue);
                 case "report_month" -> reportMonth = parseIntSafe(rawValue);
                 case "package_code" -> {
-                    SplittingService.SplitResult s = splittingService.splitCodesFromRaw(rawValue);
-                    packageCode = s.codes().length > 0 ? s.codes()[0] : null;
-                    dynamicData.put("package_raw", s.rawText());
+                    packageCode = splittingService.firstToken(rawValue);
+                    dynamicData.put("package_raw", rawValue.trim());
                 }
                 case "service_code" -> {
-                    serviceCode = splittingService.firstCode(rawValue);
-                    dynamicData.put("service_raw", rawValue);
+                    serviceCode = splittingService.firstToken(rawValue);
+                    dynamicData.put("service_raw", rawValue.trim());
                 }
                 case "interventions_codes" -> {
                     SplittingService.SplitResult s = splittingService.splitCodesFromRaw(rawValue);
@@ -198,7 +231,10 @@ class ImportServiceImpl implements ImportService {
                         log.warn("Не вдалося розпарсити eso_date: '{}'", rawValue);
                     }
                 }
-                default -> dynamicData.put(systemKey, rawValue);
+                default -> {
+                    String dataType = typeByKey.getOrDefault(systemKey, "STRING");
+                    dynamicData.put(systemKey, convertValue(rawValue, dataType));
+                }
             }
         }
 
@@ -223,12 +259,14 @@ class ImportServiceImpl implements ImportService {
 
     // --- Private: Adjustment row (Перерахунок) ---
 
-    private void processAdjustmentRow(Map<String, String> row, Map<String, String> reverseMap) {
+    private void processAdjustmentRow(Map<String, String> row, Map<String, String> reverseMap, Map<String, String> typeByKey) {
         Map<String, Object> dynamicData = new HashMap<>();
         String idEmzRef = null;
         Integer reportYear = null;
         Integer reportMonth = null;
         BigDecimal amount = null;
+        String packageCode = null;
+        String serviceCode = null;
         String reason = null;
 
         for (Map.Entry<String, String> entry : row.entrySet()) {
@@ -241,8 +279,13 @@ class ImportServiceImpl implements ImportService {
                 case "report_year" -> reportYear = parseIntSafe(rawValue);
                 case "report_month" -> reportMonth = parseIntSafe(rawValue);
                 case "amount" -> amount = parseDecimalSafe(rawValue);
+                case "package_code" -> packageCode = splittingService.firstToken(rawValue);
+                case "service_code" -> serviceCode = splittingService.firstToken(rawValue);
                 case "reason" -> reason = rawValue;
-                default -> dynamicData.put(systemKey, rawValue);
+                default -> {
+                    String dataType = typeByKey.getOrDefault(systemKey, "STRING");
+                    dynamicData.put(systemKey, convertValue(rawValue, dataType));
+                }
             }
         }
 
@@ -261,12 +304,31 @@ class ImportServiceImpl implements ImportService {
         adjustment.setReportYear(reportYear);
         adjustment.setReportMonth(reportMonth);
         adjustment.setAmount(amount);
+        adjustment.setPackageCode(packageCode);
+        adjustment.setServiceCode(serviceCode);
         adjustment.setReason(reason);
         adjustment.setDynamicData(dynamicData);
         adjustmentRepo.save(adjustment);
     }
 
     // --- Helpers ---
+
+    private Object convertValue(String raw, String dataType) {
+        return switch (dataType) {
+            case "NUMBER" -> parseDecimalSafe(raw);
+            case "BOOLEAN" -> parseBooleanSafe(raw);
+            default -> raw;
+        };
+    }
+
+    private Boolean parseBooleanSafe(String value) {
+        if (value == null) return null;
+        return switch (value.trim().toLowerCase()) {
+            case "так", "yes", "true", "1", "правда" -> true;
+            case "ні", "no", "false", "0", "неправда" -> false;
+            default -> null;
+        };
+    }
 
     private void upsertMappingRules(TableTypeSettings tableType, Map<String, String> mappings) {
         for (Map.Entry<String, String> entry : mappings.entrySet()) {

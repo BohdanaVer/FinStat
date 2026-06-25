@@ -37,8 +37,11 @@ export default function MappingManagementScreen() {
     setRules((prev) => prev.filter((r) => r.id !== id));
   };
 
+  const ignoreRules = rules.filter((r) => r.systemKey === 'IGNORE');
+  const regularRules = rules.filter((r) => r.systemKey !== 'IGNORE');
+
   const visibleVariables = dictionary.filter((v) =>
-    rules.some((r) => r.systemKey === v.systemKey)
+    regularRules.some((r) => r.systemKey === v.systemKey)
   );
 
   return (
@@ -67,7 +70,7 @@ export default function MappingManagementScreen() {
       ) : (
         <div className="flex flex-col gap-3">
           {visibleVariables.map((variable) => {
-            const linkedRules = rules.filter((r) => r.systemKey === variable.systemKey);
+            const linkedRules = regularRules.filter((r) => r.systemKey === variable.systemKey);
             return (
               <div key={variable.systemKey} className="border border-gray-200 rounded-xl p-4 bg-white">
                 <p className="text-sm font-medium text-gray-800 mb-2">
@@ -94,7 +97,32 @@ export default function MappingManagementScreen() {
               </div>
             );
           })}
-          {visibleVariables.length === 0 && (
+
+          {/* IGNORE section */}
+          {ignoreRules.length > 0 && (
+            <div className="border border-gray-200 rounded-xl p-4 bg-white">
+              <p className="text-sm font-medium text-gray-500 mb-2">Ігноровані колонки</p>
+              <div className="flex flex-wrap gap-2">
+                {ignoreRules.map((rule) => (
+                  <span
+                    key={rule.id}
+                    className="flex items-center gap-1 px-2 py-1 bg-gray-100 rounded-full text-xs text-gray-400"
+                  >
+                    {rule.rawExcelHeader}
+                    <button
+                      onClick={() => handleDelete(rule.id)}
+                      className="text-gray-400 hover:text-red-500 transition-colors ml-1 leading-none"
+                      title="Скасувати ігнорування"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {visibleVariables.length === 0 && ignoreRules.length === 0 && (
             <p className="text-sm text-gray-400 text-center py-8">
               Для типу «{tableTypes.find(t => t.id === selectedTypeId)?.name}» правила відсутні
             </p>

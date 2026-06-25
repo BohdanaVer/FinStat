@@ -1,0 +1,31 @@
+package com.finstat.backend.import_excel;
+
+import org.springframework.data.jpa.domain.Specification;
+
+class MedicalCaseSpecs {
+
+    static Specification<MedicalCase> byYear(Integer year) {
+        return (root, q, cb) -> year == null ? cb.conjunction()
+                : cb.equal(root.get("reportYear"), year);
+    }
+
+    static Specification<MedicalCase> byMonth(Integer month) {
+        return (root, q, cb) -> month == null ? cb.conjunction()
+                : cb.equal(root.get("reportMonth"), month);
+    }
+
+    static Specification<MedicalCase> byDoctorName(String name) {
+        return (root, q, cb) -> (name == null || name.isBlank()) ? cb.conjunction()
+                : cb.like(cb.lower(root.get("doctorName")), "%" + name.toLowerCase() + "%");
+    }
+
+    static Specification<MedicalCase> byPackageCode(String code) {
+        return (root, q, cb) -> (code == null || code.isBlank()) ? cb.conjunction()
+                : cb.equal(root.get("packageCode"), code);
+    }
+
+    static Specification<MedicalCase> byMainDiagnosis(String code) {
+        return (root, q, cb) -> (code == null || code.isBlank()) ? cb.conjunction()
+                : cb.like(cb.lower(root.get("mainDiagnosis")), "%" + code.toLowerCase() + "%");
+    }
+}

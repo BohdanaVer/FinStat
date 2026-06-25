@@ -35,6 +35,12 @@ public class CaseAdjustment {
     @Column(name = "amount", precision = 15, scale = 2)
     private BigDecimal amount;
 
+    @Column(name = "package_code", length = 20)
+    private String packageCode;
+
+    @Column(name = "service_code", length = 20)
+    private String serviceCode;
+
     @Column(name = "reason", length = 255)
     private String reason;
 

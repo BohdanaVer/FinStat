@@ -60,6 +60,14 @@ export interface MedicalCaseDto {
   dynamicData: Record<string, unknown>;
 }
 
+export interface MedicalCasePage {
+  content: MedicalCaseDto[];
+  totalElements: number;
+  totalPages: number;
+  page: number;
+  size: number;
+}
+
 export interface TableTypeDto {
   id: number;
   name: string;
@@ -67,6 +75,19 @@ export interface TableTypeDto {
 }
 
 export const PERERAKHUNOK_CODE = 'PERERAKHUNOK';
+
+export const REQUIRED_FIELDS_BY_TYPE: Record<string, string[]> = {
+  ROZSHYFROVKA: [
+    'id_emz', 'report_year', 'report_month', 'package_code', 'service_code',
+    'treatment_duration', 'interventions_codes', 'main_diagnosis',
+    'stat_inclusion', 'report_inclusion', 'doctor_name',
+    'start_date', 'end_date', 'eso_date',
+  ],
+  ZVIT: [
+    'id_emz', 'package_code', 'service_code', 'doctor_name', 'report_payable_amount',
+  ],
+  PERERAKHUNOK: ['id_emz_ref', 'report_year', 'report_month', 'amount'],
+};
 
 export const getTableTypes = () =>
   api.get<TableTypeDto[]>('/import/table-types');
@@ -104,5 +125,14 @@ export const getMappingRules = (tableTypeId: number) =>
 export const deleteMappingRule = (id: string) =>
   api.delete(`/import/mapping-rules/${id}`);
 
-export const getMedicalCases = () =>
-  api.get<MedicalCaseDto[]>('/import/cases');
+export const getMedicalCases = (params: {
+  year: number;
+  month: number;
+  doctorName?: string;
+  packageCode?: string;
+  mainDiagnosis?: string;
+  page?: number;
+  size?: number;
+  sortBy?: string;
+  sortDir?: string;
+}) => api.get<MedicalCasePage>('/import/cases', { params });

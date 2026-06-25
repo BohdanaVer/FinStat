@@ -1,6 +1,7 @@
 package com.finstat.backend.import_excel;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -8,7 +9,8 @@ import org.springframework.data.repository.query.Param;
 import java.util.Optional;
 import java.util.UUID;
 
-interface MedicalCaseRepository extends JpaRepository<MedicalCase, UUID> {
+interface MedicalCaseRepository extends JpaRepository<MedicalCase, UUID>,
+        JpaSpecificationExecutor<MedicalCase> {
 
     Optional<MedicalCase> findByIdEmz(String idEmz);
 

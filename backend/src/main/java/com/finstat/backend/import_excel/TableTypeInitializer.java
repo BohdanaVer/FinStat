@@ -55,7 +55,9 @@ class TableTypeInitializer {
             // Статичні поля case_adjustments (Перерахунок)
             dict("id_emz_ref",              "ID ЕМЗ (посилання)",              "STRING"),
             dict("amount",                  "Сума перерахунку",                "NUMBER"),
-            dict("reason",                  "Причина перерахунку",             "STRING")
+            dict("reason",                  "Причина перерахунку",             "STRING"),
+            dict("package_code_adj",        "Пакет (перерахунок)",             "STRING"),
+            dict("service_code_adj",        "Код послуги (перерахунок)",       "STRING")
         ).forEach(v -> {
             if (dictionaryRepo.findBySystemKey(v.getSystemKey()).isEmpty()) {
                 dictionaryRepo.save(v);

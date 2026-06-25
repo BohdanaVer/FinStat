@@ -76,7 +76,18 @@ class ImportController {
 
     @GetMapping("/cases")
     @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
-    ResponseEntity<List<MedicalCaseDto>> getMedicalCases() {
-        return ResponseEntity.ok(importService.getMedicalCases());
+    ResponseEntity<MedicalCasePage> getMedicalCases(
+            @RequestParam Integer year,
+            @RequestParam Integer month,
+            @RequestParam(defaultValue = "") String doctorName,
+            @RequestParam(defaultValue = "") String packageCode,
+            @RequestParam(defaultValue = "") String mainDiagnosis,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size,
+            @RequestParam(defaultValue = "reportYear") String sortBy,
+            @RequestParam(defaultValue = "desc") String sortDir) {
+
+        MedicalCaseFilter filter = new MedicalCaseFilter(year, month, doctorName, packageCode, mainDiagnosis);
+        return ResponseEntity.ok(importService.getMedicalCases(filter, page, size, sortBy, sortDir));
     }
 }
