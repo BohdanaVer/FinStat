@@ -17,10 +17,12 @@ export default function ImportPreviewStep({ onConfirm }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    getTableTypes().then(({ data }) => {
-      setTableTypes(data);
-      if (data.length > 0) setSelectedTypeId(data[0].id);
-    });
+    getTableTypes()
+      .then(({ data }) => {
+        setTableTypes(data);
+        if (data.length > 0) setSelectedTypeId(data[0].id);
+      })
+      .catch(() => setError('Не вдалося завантажити типи звітів'));
   }, []);
 
   const handleFile = async (f: File) => {
@@ -73,11 +75,6 @@ export default function ImportPreviewStep({ onConfirm }: Props) {
             </button>
           ))}
         </div>
-        {selectedTypeId && tableTypes.find(t => t.id === selectedTypeId)?.code === 'PERERAKHUNOK' && (
-          <p className="text-xs text-amber-600 mt-1">
-            Для Перерахунку обов'язкова колонка <strong>amount</strong> (сума перерахунку).
-          </p>
-        )}
       </div>
 
       {/* Drag & drop */}

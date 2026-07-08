@@ -13,24 +13,22 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/import")
 @RequiredArgsConstructor
+@PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
 class ImportController {
 
     private final ImportService importService;
 
     @GetMapping("/table-types")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<List<TableTypeDto>> getTableTypes() {
         return ResponseEntity.ok(importService.getTableTypes());
     }
 
     @PostMapping("/preview")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<PreviewResponse> preview(@RequestParam("file") MultipartFile file) {
         return ResponseEntity.ok(importService.preview(file));
     }
 
     @PostMapping("/triage")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<TriageResponse> triage(
             @RequestParam("file") MultipartFile file,
             @RequestParam("tableTypeId") Integer tableTypeId,
@@ -39,7 +37,6 @@ class ImportController {
     }
 
     @PostMapping("/mapping")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<Void> saveMapping(
             @RequestParam("file") MultipartFile file,
             @RequestPart("request") SaveMappingRequest request) {
@@ -48,34 +45,62 @@ class ImportController {
     }
 
     @GetMapping("/dictionary")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<List<DictionaryVariableDto>> getDictionary() {
         return ResponseEntity.ok(importService.getDictionary());
     }
 
     @PostMapping("/dictionary")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<DictionaryVariableDto> createDictionaryVariable(
             @RequestBody CreateDictionaryVariableRequest request) {
         return ResponseEntity.ok(importService.createDictionaryVariable(request));
     }
 
     @GetMapping("/mapping-rules")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<List<MappingRuleDto>> getMappingRules(
             @RequestParam("tableTypeId") Integer tableTypeId) {
         return ResponseEntity.ok(importService.getMappingRules(tableTypeId));
     }
 
     @DeleteMapping("/mapping-rules/{id}")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<Void> deleteMappingRule(@PathVariable UUID id) {
         importService.deleteMappingRule(id);
         return ResponseEntity.noContent().build();
     }
 
+    @GetMapping("/adjustments")
+    ResponseEntity<List<CaseAdjustmentDto>> getAdjustments(
+            @RequestParam Integer year,
+            @RequestParam Integer month) {
+        return ResponseEntity.ok(importService.getAdjustments(year, month));
+    }
+
+    @GetMapping("/cases/stats")
+    ResponseEntity<ImportStatsDto> getCasesStats() {
+        return ResponseEntity.ok(importService.getCasesStats());
+    }
+
+    @GetMapping("/adjustments/stats")
+    ResponseEntity<ImportStatsDto> getAdjustmentsStats() {
+        return ResponseEntity.ok(importService.getAdjustmentsStats());
+    }
+
+    @DeleteMapping("/cases")
+    ResponseEntity<Void> deleteCasesForMonth(
+            @RequestParam Integer year,
+            @RequestParam Integer month) {
+        importService.deleteCasesForMonth(year, month);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/adjustments")
+    ResponseEntity<Void> deleteAdjustmentsForMonth(
+            @RequestParam Integer year,
+            @RequestParam Integer month) {
+        importService.deleteAdjustmentsForMonth(year, month);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/cases")
-    @PreAuthorize("hasRole('ASU') or hasRole('ADMIN')")
     ResponseEntity<MedicalCasePage> getMedicalCases(
             @RequestParam Integer year,
             @RequestParam Integer month,

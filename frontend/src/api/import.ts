@@ -54,10 +54,27 @@ export interface MedicalCaseDto {
   treatmentDuration: number | null;
   interventionsCodes: string[] | null;
   mainDiagnosis: string | null;
+  statInclusion: boolean | null;
+  reportInclusion: boolean | null;
   doctorName: string | null;
+  startDate: string | null;
+  endDate: string | null;
   reportPayableAmount: number | null;
   esoDate: string | null;
+  adjustmentAmounts: number[];
   dynamicData: Record<string, unknown>;
+}
+
+export interface CaseAdjustmentDto {
+  id: string;
+  medicalCaseId: string | null;
+  idEmz: string | null;
+  reportYear: number | null;
+  reportMonth: number | null;
+  amount: number;
+  packageCode: string | null;
+  serviceCode: string | null;
+  reason: string | null;
 }
 
 export interface MedicalCasePage {
@@ -86,7 +103,7 @@ export const REQUIRED_FIELDS_BY_TYPE: Record<string, string[]> = {
   ZVIT: [
     'id_emz', 'package_code', 'service_code', 'doctor_name', 'report_payable_amount',
   ],
-  PERERAKHUNOK: ['id_emz_ref', 'report_year', 'report_month', 'amount'],
+  PERERAKHUNOK: ['id_emz_ref', 'report_year', 'report_month', 'amount', 'package_code', 'service_code', 'reason'],
 };
 
 export const getTableTypes = () =>
@@ -124,6 +141,28 @@ export const getMappingRules = (tableTypeId: number) =>
 
 export const deleteMappingRule = (id: string) =>
   api.delete(`/import/mapping-rules/${id}`);
+
+export const getAdjustments = (year: number, month: number) =>
+  api.get<CaseAdjustmentDto[]>('/import/adjustments', { params: { year, month } });
+
+export interface ImportStatsDto {
+  totalCount: number;
+  firstMonth: string | null;
+  lastMonth: string | null;
+  missingMonths: string[];
+}
+
+export const getCasesStats = () =>
+  api.get<ImportStatsDto>('/import/cases/stats');
+
+export const getAdjustmentsStats = () =>
+  api.get<ImportStatsDto>('/import/adjustments/stats');
+
+export const deleteCasesForMonth = (year: number, month: number) =>
+  api.delete('/import/cases', { params: { year, month } });
+
+export const deleteAdjustmentsForMonth = (year: number, month: number) =>
+  api.delete('/import/adjustments', { params: { year, month } });
 
 export const getMedicalCases = (params: {
   year: number;

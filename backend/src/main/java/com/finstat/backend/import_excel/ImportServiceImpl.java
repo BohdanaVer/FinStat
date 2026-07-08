@@ -1,13 +1,15 @@
 package com.finstat.backend.import_excel;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.finstat.backend.import_excel.dto.*;
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.*;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -15,29 +17,40 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
-
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.jpa.domain.Specification;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
+@Transactional
 @RequiredArgsConstructor
 class ImportServiceImpl implements ImportService {
 
     private static final int PREVIEW_ROW_COUNT = 30;
 
-    private static final List<DateTimeFormatter> ESO_DATE_FORMATTERS = List.of(
+    private static final List<DateTimeFormatter> DATE_FORMATTERS = List.of(
         DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss"),
+        DateTimeFormatter.ofPattern("dd.MM.yyyy H:mm:ss"),
         DateTimeFormatter.ofPattern("d.M.yyyy HH:mm:ss"),
+        DateTimeFormatter.ofPattern("d.M.yyyy H:mm:ss"),
         DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"),
+        DateTimeFormatter.ofPattern("dd.MM.yyyy H:mm"),
+        DateTimeFormatter.ofPattern("d.M.yyyy HH:mm"),
+        DateTimeFormatter.ofPattern("d.M.yyyy H:mm"),
         DateTimeFormatter.ofPattern("dd.MM.yyyy"),
         DateTimeFormatter.ofPattern("d.M.yyyy"),
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd H:mm:ss"),
         DateTimeFormatter.ISO_LOCAL_DATE_TIME,
         DateTimeFormatter.ofPattern("yyyy-MM-dd")
+    );
+
+    private static final Map<String, String> ALLOWED_SORT_FIELDS = Map.of(
+        "reportYear", "reportYear",
+        "reportMonth", "reportMonth",
+        "doctorName", "doctorName",
+        "packageCode", "packageCode",
+        "reportPayableAmount", "reportPayableAmount",
+        "esoDate", "esoDate"
     );
 
     private final ExcelParserService excelParser;
@@ -49,26 +62,27 @@ class ImportServiceImpl implements ImportService {
     private final MappingRuleRepository mappingRuleRepo;
     private final MedicalCaseRepository medicalCaseRepo;
     private final CaseAdjustmentRepository adjustmentRepo;
-    private final ObjectMapper objectMapper;
+
+    // ─── Public API ──────────────────────────────────────────────────────────
 
     @Override
+    @Transactional(readOnly = true)
     public PreviewResponse preview(MultipartFile file) {
         List<List<String>> rows = excelParser.getPreviewRows(file, PREVIEW_ROW_COUNT);
-        int suggested = detectHeaderRow(rows);
-        return new PreviewResponse(rows, suggested);
+        return new PreviewResponse(rows, detectHeaderRow(rows));
     }
 
     @Override
+    @Transactional(readOnly = true)
     public TriageResponse triage(MultipartFile file, Integer tableTypeId, int headerRowIndex) {
-        List<String> headers = excelParser.extractHeaders(file, headerRowIndex);
-        return triageService.triage(tableTypeId, headers);
+        return triageService.triage(tableTypeId, excelParser.extractHeaders(file, headerRowIndex));
     }
 
     @Override
-    @Transactional
     public void saveMapping(MultipartFile file, SaveMappingRequest request) {
         TableTypeSettings tableType = tableTypeRepo.findById(request.tableTypeId())
-                .orElseThrow(() -> new IllegalArgumentException("Невідомий тип звіту: " + request.tableTypeId()));
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "Невідомий тип звіту: " + request.tableTypeId()));
 
         upsertMappingRules(tableType, request.mappings());
 
@@ -76,330 +90,414 @@ class ImportServiceImpl implements ImportService {
         dictionaryRepo.findAll().forEach(v -> typeByKey.put(v.getSystemKey(), v.getDataType()));
 
         List<Map<String, String>> rows = excelParser.parseFromRow(file, request.headerRowIndex());
-        Map<String, String> reverseMap = buildReverseMap(request.mappings());
 
-        boolean isAdjustment = TableTypeInitializer.CODE_PERERAKHUNOK.equals(tableType.getCode());
-
-        for (Map<String, String> row : rows) {
-            if (isAdjustment) {
-                processAdjustmentRow(row, reverseMap, typeByKey);
-            } else {
-                processMedicalCaseRow(row, reverseMap, typeByKey);
-            }
+        if (TableTypeInitializer.CODE_PERERAKHUNOK.equals(tableType.getCode())) {
+            processAdjustments(rows, request.mappings(), typeByKey);
+        } else {
+            processMedicalCases(rows, request.mappings(), typeByKey);
         }
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<TableTypeDto> getTableTypes() {
         return tableTypeRepo.findAll().stream()
-                .map(t -> new TableTypeDto(t.getTableTypeId(), t.getName(), t.getCode()))
-                .toList();
+            .map(t -> new TableTypeDto(t.getTableTypeId(), t.getName(), t.getCode()))
+            .toList();
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<DictionaryVariableDto> getDictionary() {
         return dictionaryRepo.findAll().stream()
-                .map(v -> new DictionaryVariableDto(v.getId(), v.getSystemKey(), v.getShortName(), v.getDataType()))
-                .toList();
+            .map(this::toDto)
+            .toList();
     }
 
     @Override
-    @Transactional
     public DictionaryVariableDto createDictionaryVariable(CreateDictionaryVariableRequest request) {
         DictionaryVariable var = new DictionaryVariable();
         var.setSystemKey(generateSystemKey());
         var.setShortName(request.shortName());
         var.setDataType(request.dataType());
-        DictionaryVariable saved = dictionaryRepo.save(var);
-        return new DictionaryVariableDto(saved.getId(), saved.getSystemKey(), saved.getShortName(), saved.getDataType());
+        return toDto(dictionaryRepo.save(var));
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<MappingRuleDto> getMappingRules(Integer tableTypeId) {
+        Map<String, String> nameByKey = new HashMap<>();
+        dictionaryRepo.findAll().forEach(v -> nameByKey.put(v.getSystemKey(), v.getShortName()));
         return mappingRuleRepo.findAllByTableTypeSettings_TableTypeId(tableTypeId).stream()
-                .map(r -> {
-                    String shortName = dictionaryRepo.findBySystemKey(r.getSystemKey())
-                            .map(DictionaryVariable::getShortName)
-                            .orElse(r.getSystemKey());
-                    return new MappingRuleDto(r.getId(), r.getRawExcelHeader(), r.getSystemKey(), shortName);
-                })
-                .toList();
+            .map(r -> new MappingRuleDto(r.getId(), r.getRawExcelHeader(), r.getSystemKey(),
+                nameByKey.getOrDefault(r.getSystemKey(), r.getSystemKey())))
+            .toList();
     }
 
     @Override
-    @Transactional
     public void deleteMappingRule(UUID id) {
         mappingRuleRepo.deleteById(id);
     }
 
-    private static final Map<String, String> ALLOWED_SORT_FIELDS = Map.of(
-        "reportYear", "reportYear",
-        "reportMonth", "reportMonth",
-        "doctorName", "doctorName",
-        "packageCode", "packageCode",
-        "reportPayableAmount", "reportPayableAmount",
-        "esoDate", "esoDate"
-    );
-
     @Override
+    @Transactional(readOnly = true)
     public MedicalCasePage getMedicalCases(MedicalCaseFilter filter, int page, int size, String sortBy, String sortDir) {
         Sort sort = Sort.by(
             "desc".equalsIgnoreCase(sortDir) ? Sort.Direction.DESC : Sort.Direction.ASC,
             ALLOWED_SORT_FIELDS.getOrDefault(sortBy, "reportYear")
         );
-        Pageable pageable = PageRequest.of(page, size, sort);
-
-        Specification<MedicalCase> spec = Specification
-                .where(MedicalCaseSpecs.byYear(filter.year()))
+        Page<MedicalCase> result = medicalCaseRepo.findAll(
+            Specification.where(MedicalCaseSpecs.byYear(filter.year()))
                 .and(MedicalCaseSpecs.byMonth(filter.month()))
                 .and(MedicalCaseSpecs.byDoctorName(filter.doctorName()))
                 .and(MedicalCaseSpecs.byPackageCode(filter.packageCode()))
-                .and(MedicalCaseSpecs.byMainDiagnosis(filter.mainDiagnosis()));
+                .and(MedicalCaseSpecs.byMainDiagnosis(filter.mainDiagnosis())),
+            PageRequest.of(page, size, sort)
+        );
 
-        Page<MedicalCase> result = medicalCaseRepo.findAll(spec, pageable);
-        List<MedicalCaseDto> content = result.getContent().stream()
-                .map(c -> new MedicalCaseDto(
-                        c.getId(), c.getIdEmz(), c.getReportYear(), c.getReportMonth(),
-                        c.getPackageCode(), c.getServiceCode(), c.getTreatmentDuration(),
-                        c.getInterventionsCodes(), c.getMainDiagnosis(), c.getDoctorName(),
-                        c.getReportPayableAmount(), c.getEsoDate(), c.getDynamicData()
-                ))
-                .toList();
+        List<UUID> caseIds = result.getContent().stream().map(MedicalCase::getId).toList();
+        Map<UUID, List<BigDecimal>> adjsByCase = adjustmentRepo.findByMedicalCaseIdIn(caseIds).stream()
+            .filter(a -> a.getMedicalCaseId() != null)
+            .collect(Collectors.groupingBy(
+                CaseAdjustment::getMedicalCaseId,
+                Collectors.mapping(CaseAdjustment::getAmount, Collectors.toList())
+            ));
 
-        return new MedicalCasePage(content, result.getTotalElements(), result.getTotalPages(), page, size);
+        return new MedicalCasePage(
+            result.getContent().stream().map(c -> toDto(c, adjsByCase.getOrDefault(c.getId(), List.of()))).toList(),
+            result.getTotalElements(), result.getTotalPages(), page, size
+        );
     }
 
-    // --- Private: Medical Case row (Розшифровка / Звіт) ---
+    @Override
+    @Transactional(readOnly = true)
+    public List<CaseAdjustmentDto> getAdjustments(int year, int month) {
+        return adjustmentRepo.findByReportYearAndReportMonth(year, month).stream()
+            .map(a -> {
+                String idEmz = a.getIdEmzRef() != null ? a.getIdEmzRef()
+                    : (a.getMedicalCase() != null ? a.getMedicalCase().getIdEmz() : null);
+                return new CaseAdjustmentDto(
+                    a.getId(), a.getMedicalCaseId(), idEmz,
+                    a.getReportYear(), a.getReportMonth(),
+                    a.getAmount(), a.getPackageCode(), a.getServiceCode(), a.getReason()
+                );
+            })
+            .toList();
+    }
 
-    private void processMedicalCaseRow(Map<String, String> row, Map<String, String> reverseMap, Map<String, String> typeByKey) {
-        Map<String, Object> dynamicData = new HashMap<>();
+    @Override
+    @Transactional(readOnly = true)
+    public ImportStatsDto getCasesStats() {
+        return buildStats(medicalCaseRepo.findDistinctYearMonths(), medicalCaseRepo.count());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ImportStatsDto getAdjustmentsStats() {
+        return buildStats(adjustmentRepo.findDistinctYearMonths(), adjustmentRepo.count());
+    }
+
+    private ImportStatsDto buildStats(List<Integer> presentYearMonths, long total) {
+        if (presentYearMonths.isEmpty()) {
+            return new ImportStatsDto(total, null, null, List.of());
+        }
+        String first = toYearMonth(presentYearMonths.get(0));
+        String last  = toYearMonth(presentYearMonths.get(presentYearMonths.size() - 1));
+        Set<Integer> present = new HashSet<>(presentYearMonths);
+        List<String> missing = new ArrayList<>();
+        int cur = presentYearMonths.get(0);
+        int end = presentYearMonths.get(presentYearMonths.size() - 1);
+        while (cur < end) {
+            cur = nextYearMonth(cur);
+            if (!present.contains(cur) && cur < end) missing.add(toYearMonth(cur));
+        }
+        return new ImportStatsDto(total, first, last, missing);
+    }
+
+    private static String toYearMonth(int ym) {
+        return String.format("%04d-%02d", ym / 100, ym % 100);
+    }
+
+    private static int nextYearMonth(int ym) {
+        int year = ym / 100, month = ym % 100;
+        return month == 12 ? (year + 1) * 100 + 1 : year * 100 + (month + 1);
+    }
+
+    @Override
+    @Transactional
+    public void deleteCasesForMonth(int year, int month) {
+        List<MedicalCase> cases = medicalCaseRepo.findByReportYearAndReportMonth(year, month);
+        if (cases.isEmpty()) return;
+        // Null out adjustment references before deletion to avoid FK violation
+        List<UUID> ids = cases.stream().map(MedicalCase::getId).toList();
+        List<CaseAdjustment> linked = adjustmentRepo.findByMedicalCaseIdIn(ids);
+        linked.forEach(a -> a.setMedicalCase(null));
+        adjustmentRepo.saveAll(linked);
+        medicalCaseRepo.deleteAll(cases);
+    }
+
+    @Override
+    @Transactional
+    public void deleteAdjustmentsForMonth(int year, int month) {
+        adjustmentRepo.deleteByReportYearAndReportMonth(year, month);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<MedicalCase> getCaseById(UUID id) {
+        return medicalCaseRepo.findById(id);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<MedicalCase> getCasesForPeriod(int year, int month) {
+        return medicalCaseRepo.findAll(
+            Specification.where(MedicalCaseSpecs.byYear(year)).and(MedicalCaseSpecs.byMonth(month))
+        );
+    }
+
+    // ─── Import processing ───────────────────────────────────────────────────
+
+    private void processMedicalCases(List<Map<String, String>> rows, Map<String, String> mappings,
+                                      Map<String, String> typeByKey) {
+        Set<String> allIdEmz = new LinkedHashSet<>();
+        for (Map<String, String> row : rows) {
+            for (Map.Entry<String, String> e : row.entrySet()) {
+                if ("id_emz".equals(mappings.get(e.getKey())) && !e.getValue().isBlank()) {
+                    allIdEmz.add(e.getValue().trim());
+                }
+            }
+        }
+        Map<String, MedicalCase> existingByEmz = medicalCaseRepo.findAllByIdEmzIn(allIdEmz)
+            .stream().collect(Collectors.toMap(MedicalCase::getIdEmz, mc -> mc));
+
+        List<MedicalCase> toSave = rows.stream()
+            .map(row -> buildMedicalCase(row, mappings, typeByKey, existingByEmz))
+            .filter(Objects::nonNull)
+            .toList();
+        List<MedicalCase> saved = medicalCaseRepo.saveAll(toSave);
+
+        // Link any orphaned adjustments that were imported before their cases
+        List<String> savedRefs = saved.stream().map(MedicalCase::getIdEmz).toList();
+        if (!savedRefs.isEmpty()) {
+            Map<String, MedicalCase> savedByEmz = saved.stream()
+                .collect(Collectors.toMap(MedicalCase::getIdEmz, mc -> mc));
+            List<CaseAdjustment> orphaned = adjustmentRepo.findByMedicalCaseIdIsNullAndIdEmzRefIn(savedRefs);
+            orphaned.forEach(a -> a.setMedicalCase(savedByEmz.get(a.getIdEmzRef())));
+            if (!orphaned.isEmpty()) adjustmentRepo.saveAll(orphaned);
+        }
+    }
+
+    private void processAdjustments(List<Map<String, String>> rows, Map<String, String> mappings,
+                                     Map<String, String> typeByKey) {
+        Set<String> allRefs = new LinkedHashSet<>();
+        for (Map<String, String> row : rows) {
+            for (Map.Entry<String, String> e : row.entrySet()) {
+                if ("id_emz_ref".equals(mappings.get(e.getKey())) && !e.getValue().isBlank()) {
+                    allRefs.add(e.getValue().trim());
+                }
+            }
+        }
+        Map<String, MedicalCase> caseByRef = medicalCaseRepo.findAllByIdEmzIn(allRefs)
+            .stream().collect(Collectors.toMap(MedicalCase::getIdEmz, mc -> mc));
+
+        List<CaseAdjustment> toSave = rows.stream()
+            .map(row -> buildAdjustment(row, mappings, typeByKey, caseByRef))
+            .filter(Objects::nonNull)
+            .toList();
+        adjustmentRepo.saveAll(toSave);
+    }
+
+    private MedicalCase buildMedicalCase(Map<String, String> row, Map<String, String> mappings,
+                                          Map<String, String> typeByKey,
+                                          Map<String, MedicalCase> existingByEmz) {
+        Map<String, Object> dynamic = new HashMap<>();
         String idEmz = null;
-        Integer reportYear = null;
-        Integer reportMonth = null;
-        String packageCode = null;
-        String serviceCode = null;
-        Integer treatmentDuration = null;
-        String[] interventionsCodes = null;
-        String mainDiagnosis = null;
-        String statInclusion = null;
-        String reportInclusion = null;
-        String doctorName = null;
-        LocalDateTime startDate = null;
-        LocalDateTime endDate = null;
-        BigDecimal reportPayableAmount = null;
-        LocalDateTime esoDate = null;
+        Integer year = null, month = null, duration = null;
+        String pkg = null, svc = null, diagnosis = null, doctor = null;
+        String[] interventions = null;
+        Boolean statInclusion = null, reportInclusion = null;
+        LocalDateTime start = null, end = null, esoDate = null;
+        BigDecimal payable = null;
 
-        for (Map.Entry<String, String> entry : row.entrySet()) {
-            String systemKey = reverseMap.get(entry.getKey());
-            String rawValue = entry.getValue();
-            if (systemKey == null || systemKey.equals("IGNORE") || rawValue.isBlank()) continue;
-
-            switch (systemKey) {
-                case "id_emz" -> idEmz = rawValue;
-                case "report_year" -> reportYear = parseIntSafe(rawValue);
-                case "report_month" -> reportMonth = parseIntSafe(rawValue);
-                case "package_code" -> {
-                    packageCode = splittingService.firstToken(rawValue);
-                    dynamicData.put("package_raw", rawValue.trim());
-                }
-                case "service_code" -> {
-                    serviceCode = splittingService.firstToken(rawValue);
-                    dynamicData.put("service_raw", rawValue.trim());
-                }
-                case "interventions_codes" -> {
-                    SplittingService.SplitResult s = splittingService.splitCodesFromRaw(rawValue);
-                    interventionsCodes = s.codes();
-                    dynamicData.put("interventions_raw", s.rawText());
-                }
-                case "main_diagnosis" -> {
-                    DiagnosisParserService.DiagnosisResult dr = diagnosisParser.parse(rawValue);
-                    mainDiagnosis = dr.cleanCode();
-                    dynamicData.put("main_diagnosis_raw", dr.rawText());
-                }
-                case "stat_inclusion" -> statInclusion = rawValue;
-                case "report_inclusion" -> reportInclusion = rawValue;
-                case "doctor_name" -> doctorName = rawValue;
-                case "start_date" -> startDate = parseDateSafe(rawValue);
-                case "end_date" -> endDate = parseDateSafe(rawValue);
-                case "report_payable_amount" -> reportPayableAmount = parseDecimalSafe(rawValue);
-                case "eso_date" -> {
-                    LocalDateTime parsed = parseEsoDate(rawValue);
-                    if (parsed != null) {
-                        esoDate = parsed;
-                    } else {
-                        dynamicData.put("eso_date_error", rawValue);
-                        log.warn("Не вдалося розпарсити eso_date: '{}'", rawValue);
-                    }
-                }
-                default -> {
-                    String dataType = typeByKey.getOrDefault(systemKey, "STRING");
-                    dynamicData.put(systemKey, convertValue(rawValue, dataType));
-                }
+        for (Map.Entry<String, String> e : row.entrySet()) {
+            String key = mappings.get(e.getKey());
+            String val = e.getValue();
+            if (key == null || "IGNORE".equals(key) || val.isBlank()) continue;
+            switch (key) {
+                case "id_emz"                -> idEmz = val;
+                case "report_year"           -> year = parseInt(val);
+                case "report_month"          -> month = parseInt(val);
+                case "treatment_duration"    -> duration = parseInt(val);
+                case "package_code"          -> { pkg = splittingService.firstToken(val); dynamic.put("package_raw", val.trim()); }
+                case "service_code"          -> { svc = splittingService.firstToken(val); dynamic.put("service_raw", val.trim()); }
+                case "interventions_codes"   -> { var s = splittingService.splitCodesFromRaw(val); interventions = s.codes(); dynamic.put("interventions_raw", s.rawText()); }
+                case "main_diagnosis"        -> { var d = diagnosisParser.parse(val); diagnosis = d.cleanCode(); dynamic.put("main_diagnosis_raw", d.rawText()); }
+                case "stat_inclusion"        -> statInclusion = parseBool(val);
+                case "report_inclusion"      -> reportInclusion = parseBool(val);
+                case "doctor_name"           -> doctor = val;
+                case "start_date"            -> start = parseDateTime(val);
+                case "end_date"              -> end = parseDateTime(val);
+                case "report_payable_amount" -> payable = parseDecimal(val);
+                case "eso_date"              -> esoDate = parseDateTime(val);
+                default                      -> dynamic.put(key, convertValue(val, typeByKey.getOrDefault(key, "STRING")));
             }
         }
 
-        if (idEmz == null || idEmz.isBlank()) return;
+        if (idEmz == null || idEmz.isBlank()) return null;
 
-        try {
-            medicalCaseRepo.upsert(
-                    idEmz, reportYear, reportMonth, packageCode, serviceCode,
-                    treatmentDuration,
-                    interventionsCodes != null ? toPgArray(interventionsCodes) : "{}",
-                    mainDiagnosis, statInclusion, reportInclusion, doctorName,
-                    startDate != null ? startDate.toString() : null,
-                    endDate != null ? endDate.toString() : null,
-                    reportPayableAmount,
-                    esoDate != null ? esoDate.toString() : null,
-                    objectMapper.writeValueAsString(dynamicData)
-            );
-        } catch (JsonProcessingException e) {
-            log.error("Failed to serialize dynamic_data for id_emz={}", idEmz, e);
-        }
+        MedicalCase mc = existingByEmz.getOrDefault(idEmz, new MedicalCase());
+        mc.setIdEmz(idEmz);
+        mc.setReportYear(year);
+        mc.setReportMonth(month);
+        mc.setTreatmentDuration(duration);
+        mc.setPackageCode(pkg);
+        mc.setServiceCode(svc);
+        mc.setInterventionsCodes(interventions != null ? interventions : new String[0]);
+        mc.setMainDiagnosis(diagnosis);
+        mc.setStatInclusion(statInclusion);
+        mc.setReportInclusion(reportInclusion);
+        mc.setDoctorName(doctor);
+        mc.setStartDate(start);
+        mc.setEndDate(end);
+        mc.setReportPayableAmount(payable);
+        mc.setEsoDate(esoDate);
+
+        Map<String, Object> merged = new HashMap<>(mc.getDynamicData() != null ? mc.getDynamicData() : Map.of());
+        merged.putAll(dynamic);
+        mc.setDynamicData(merged);
+        return mc;
     }
 
-    // --- Private: Adjustment row (Перерахунок) ---
-
-    private void processAdjustmentRow(Map<String, String> row, Map<String, String> reverseMap, Map<String, String> typeByKey) {
-        Map<String, Object> dynamicData = new HashMap<>();
-        String idEmzRef = null;
-        Integer reportYear = null;
-        Integer reportMonth = null;
+    private CaseAdjustment buildAdjustment(Map<String, String> row, Map<String, String> mappings,
+                                            Map<String, String> typeByKey,
+                                            Map<String, MedicalCase> caseByRef) {
+        Map<String, Object> dynamic = new HashMap<>();
+        String ref = null;
+        Integer year = null, month = null;
         BigDecimal amount = null;
-        String packageCode = null;
-        String serviceCode = null;
-        String reason = null;
+        String pkg = null, svc = null, reason = null;
 
-        for (Map.Entry<String, String> entry : row.entrySet()) {
-            String systemKey = reverseMap.get(entry.getKey());
-            String rawValue = entry.getValue();
-            if (systemKey == null || systemKey.equals("IGNORE") || rawValue.isBlank()) continue;
-
-            switch (systemKey) {
-                case "id_emz_ref" -> idEmzRef = rawValue;
-                case "report_year" -> reportYear = parseIntSafe(rawValue);
-                case "report_month" -> reportMonth = parseIntSafe(rawValue);
-                case "amount" -> amount = parseDecimalSafe(rawValue);
-                case "package_code" -> packageCode = splittingService.firstToken(rawValue);
-                case "service_code" -> serviceCode = splittingService.firstToken(rawValue);
-                case "reason" -> reason = rawValue;
-                default -> {
-                    String dataType = typeByKey.getOrDefault(systemKey, "STRING");
-                    dynamicData.put(systemKey, convertValue(rawValue, dataType));
-                }
+        for (Map.Entry<String, String> e : row.entrySet()) {
+            String key = mappings.get(e.getKey());
+            String val = e.getValue();
+            if (key == null || "IGNORE".equals(key) || val.isBlank()) continue;
+            switch (key) {
+                case "id_emz_ref"   -> ref = val;
+                case "report_year"  -> year = parseInt(val);
+                case "report_month" -> month = parseInt(val);
+                case "amount"       -> amount = parseDecimal(val);
+                case "package_code" -> pkg = splittingService.firstToken(val);
+                case "service_code" -> svc = splittingService.firstToken(val);
+                case "reason"       -> reason = val;
+                default             -> dynamic.put(key, convertValue(val, typeByKey.getOrDefault(key, "STRING")));
             }
         }
 
-        if (amount == null) return;
-
-        MedicalCase medicalCase = null;
-        if (idEmzRef != null && !idEmzRef.isBlank()) {
-            medicalCase = medicalCaseRepo.findByIdEmz(idEmzRef).orElse(null);
-            if (medicalCase == null) {
-                log.warn("Перерахунок: медичний випадок id_emz={} не знайдено", idEmzRef);
-            }
+        if (amount == null) return null;
+        if (ref != null && !caseByRef.containsKey(ref)) {
+            log.warn("Перерахунок: медичний випадок id_emz={} не знайдено", ref);
         }
 
-        CaseAdjustment adjustment = new CaseAdjustment();
-        adjustment.setMedicalCase(medicalCase);
-        adjustment.setReportYear(reportYear);
-        adjustment.setReportMonth(reportMonth);
-        adjustment.setAmount(amount);
-        adjustment.setPackageCode(packageCode);
-        adjustment.setServiceCode(serviceCode);
-        adjustment.setReason(reason);
-        adjustment.setDynamicData(dynamicData);
-        adjustmentRepo.save(adjustment);
+        CaseAdjustment a = new CaseAdjustment();
+        a.setIdEmzRef(ref);
+        a.setMedicalCase(ref != null ? caseByRef.get(ref) : null);
+        a.setReportYear(year);
+        a.setReportMonth(month);
+        a.setAmount(amount);
+        a.setPackageCode(pkg);
+        a.setServiceCode(svc);
+        a.setReason(reason);
+        a.setDynamicData(dynamic);
+        return a;
     }
 
-    // --- Helpers ---
+    // ─── Helpers ─────────────────────────────────────────────────────────────
 
-    private Object convertValue(String raw, String dataType) {
+    private void upsertMappingRules(TableTypeSettings tableType, Map<String, String> mappings) {
+        Map<String, MappingRule> existing = mappingRuleRepo
+            .findAllByTableTypeSettings_TableTypeId(tableType.getTableTypeId()).stream()
+            .collect(Collectors.toMap(MappingRule::getRawExcelHeader, r -> r));
+
+        List<MappingRule> toSave = mappings.entrySet().stream()
+            .map(e -> {
+                MappingRule rule = existing.getOrDefault(e.getKey(), new MappingRule());
+                rule.setTableTypeSettings(tableType);
+                rule.setRawExcelHeader(e.getKey());
+                rule.setSystemKey(e.getValue());
+                return rule;
+            })
+            .toList();
+        mappingRuleRepo.saveAll(toSave);
+    }
+
+    private Object convertValue(String val, String dataType) {
         return switch (dataType) {
-            case "NUMBER" -> parseDecimalSafe(raw);
-            case "BOOLEAN" -> parseBooleanSafe(raw);
-            default -> raw;
+            case "NUMBER"  -> parseDecimal(val);
+            case "BOOLEAN" -> parseBool(val);
+            case "DATE"    -> parseDateTime(val);
+            default        -> val;
         };
     }
 
-    private Boolean parseBooleanSafe(String value) {
-        if (value == null) return null;
-        return switch (value.trim().toLowerCase()) {
+    private LocalDateTime parseDateTime(String val) {
+        if (val == null || val.isBlank()) return null;
+        String s = val.trim();
+        for (DateTimeFormatter f : DATE_FORMATTERS) {
+            try { return LocalDateTime.parse(s, f); } catch (DateTimeParseException ignored) {}
+            try { return LocalDate.parse(s, f).atStartOfDay(); } catch (DateTimeParseException ignored) {}
+        }
+        log.warn("Could not parse date: '{}'", s);
+        return null;
+    }
+
+    private Boolean parseBool(String val) {
+        if (val == null) return null;
+        return switch (val.trim().toLowerCase()) {
             case "так", "yes", "true", "1", "правда" -> true;
             case "ні", "no", "false", "0", "неправда" -> false;
             default -> null;
         };
     }
 
-    private void upsertMappingRules(TableTypeSettings tableType, Map<String, String> mappings) {
-        for (Map.Entry<String, String> entry : mappings.entrySet()) {
-            Optional<MappingRule> existing = mappingRuleRepo
-                    .findByTableTypeSettings_TableTypeIdAndRawExcelHeader(tableType.getTableTypeId(), entry.getKey());
-            MappingRule rule = existing.orElse(new MappingRule());
-            rule.setTableTypeSettings(tableType);
-            rule.setRawExcelHeader(entry.getKey());
-            rule.setSystemKey(entry.getValue());
-            mappingRuleRepo.save(rule);
-        }
+    private Integer parseInt(String val) {
+        try { return (int) Double.parseDouble(val.replace(",", ".")); }
+        catch (NumberFormatException ignored) { return null; }
     }
 
-    private Map<String, String> buildReverseMap(Map<String, String> mappings) {
-        return new HashMap<>(mappings);
+    private BigDecimal parseDecimal(String val) {
+        try { return new BigDecimal(val.replace(",", ".").replace(" ", "")); }
+        catch (NumberFormatException ignored) { return null; }
     }
 
     private int detectHeaderRow(List<List<String>> rows) {
         for (int i = 0; i < rows.size(); i++) {
-            long nonEmpty = rows.get(i).stream().filter(c -> c != null && !c.isBlank()).count();
-            if (nonEmpty >= 3) return i;
+            if (rows.get(i).stream().filter(c -> c != null && !c.isBlank()).count() >= 3) return i;
         }
         return 0;
     }
 
     private String generateSystemKey() {
-        return "var_%03d".formatted(dictionaryRepo.count() + 1);
+        int max = dictionaryRepo.findAll().stream()
+            .map(DictionaryVariable::getSystemKey)
+            .filter(k -> k != null && k.matches("var_\\d+"))
+            .mapToInt(k -> Integer.parseInt(k.substring(4)))
+            .max().orElse(0);
+        return "var_%03d".formatted(max + 1);
     }
 
-    private Integer parseIntSafe(String value) {
-        try { return (int) Double.parseDouble(value.replace(",", ".")); }
-        catch (NumberFormatException e) { return null; }
+    private DictionaryVariableDto toDto(DictionaryVariable v) {
+        return new DictionaryVariableDto(v.getId(), v.getSystemKey(), v.getShortName(), v.getDataType());
     }
 
-    private BigDecimal parseDecimalSafe(String value) {
-        try { return new BigDecimal(value.replace(",", ".").replace(" ", "")); }
-        catch (NumberFormatException e) { return null; }
-    }
-
-    private LocalDateTime parseDateSafe(String value) {
-        if (value == null || value.isBlank()) return null;
-        try { return LocalDateTime.parse(value, DateTimeFormatter.ISO_LOCAL_DATE_TIME); }
-        catch (Exception e1) {
-            try { return LocalDateTime.parse(value + "T00:00:00", DateTimeFormatter.ISO_LOCAL_DATE_TIME); }
-            catch (Exception e2) { return null; }
-        }
-    }
-
-    private LocalDateTime parseEsoDate(String value) {
-        if (value == null || value.isBlank()) return null;
-        String trimmed = value.trim();
-        for (DateTimeFormatter fmt : ESO_DATE_FORMATTERS) {
-            try {
-                try {
-                    return LocalDateTime.parse(trimmed, fmt);
-                } catch (DateTimeParseException e) {
-                    return LocalDate.parse(trimmed, fmt).atStartOfDay();
-                }
-            } catch (DateTimeParseException ignored) {
-                // спробуємо наступний формат
-            }
-        }
-        return null;
-    }
-
-    private String toPgArray(String[] codes) {
-        StringBuilder sb = new StringBuilder("{");
-        for (int i = 0; i < codes.length; i++) {
-            if (i > 0) sb.append(",");
-            sb.append("\"").append(codes[i].replace("\"", "\\\"")).append("\"");
-        }
-        return sb.append("}").toString();
+    private MedicalCaseDto toDto(MedicalCase c, List<BigDecimal> adjustments) {
+        return new MedicalCaseDto(
+            c.getId(), c.getIdEmz(), c.getReportYear(), c.getReportMonth(),
+            c.getPackageCode(), c.getServiceCode(), c.getTreatmentDuration(),
+            c.getInterventionsCodes(), c.getMainDiagnosis(),
+            c.getStatInclusion(), c.getReportInclusion(),
+            c.getDoctorName(), c.getStartDate(), c.getEndDate(),
+            c.getReportPayableAmount(), c.getEsoDate(), adjustments, c.getDynamicData()
+        );
     }
 }

@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { useAuth } from '../context/AuthContext';
-import { useNavigate } from 'react-router-dom';
+import NavBar from '../components/NavBar';
 import ImportPreviewStep from '../components/import/ImportPreviewStep';
 import ImportMappingStep from '../components/import/ImportMappingStep';
 import MedicalCasesTable, { type TableState } from '../components/import/MedicalCasesTable';
 import MappingManagementScreen from '../components/import/MappingManagementScreen';
+import AdjustmentsTable from '../components/import/AdjustmentsTable';
 
-type Tab = 'import' | 'cases' | 'mapping';
+type Tab = 'import' | 'cases' | 'adjustments' | 'mapping';
 type Step = 0 | 1 | 2;
 
 interface WizardState {
@@ -17,14 +17,10 @@ interface WizardState {
 }
 
 export default function ImportPage() {
-  const { logout } = useAuth();
-  const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>('import');
   const [step, setStep] = useState<Step>(0);
   const [wizard, setWizard] = useState<WizardState | null>(null);
   const [tableState, setTableState] = useState<TableState | undefined>(undefined);
-
-  const handleLogout = () => { logout(); navigate('/login'); };
 
   const handlePreviewConfirm = (file: File, headerRowIndex: number, tableTypeId: number, tableTypeCode: string) => {
     setWizard({ file, headerRowIndex, tableTypeId, tableTypeCode });
@@ -41,6 +37,7 @@ export default function ImportPage() {
   const tabs: { id: Tab; label: string }[] = [
     { id: 'import', label: 'Імпорт файлу' },
     { id: 'cases', label: 'Медичні епізоди' },
+    { id: 'adjustments', label: 'Перерахунки' },
     { id: 'mapping', label: 'Керування мапінгом' },
   ];
 
@@ -48,12 +45,7 @@ export default function ImportPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
-      <header className="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between">
-        <span className="text-sm font-semibold text-gray-700">FinStat — АСУ</span>
-        <button onClick={handleLogout} className="text-xs text-gray-400 hover:text-red-500 transition-colors">
-          Вийти
-        </button>
-      </header>
+      <NavBar />
 
       <nav className="bg-white border-b border-gray-200 px-6 flex gap-6">
         {tabs.map((t) => (
@@ -133,6 +125,7 @@ export default function ImportPage() {
         {tab === 'cases' && (
           <MedicalCasesTable tableState={tableState} onTableStateChange={setTableState} />
         )}
+        {tab === 'adjustments' && <AdjustmentsTable />}
         {tab === 'mapping' && <MappingManagementScreen />}
       </main>
     </div>

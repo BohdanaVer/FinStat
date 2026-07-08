@@ -11,10 +11,13 @@ import * as XLSX from 'xlsx';
 import {
   getMedicalCases,
   getDictionary,
+  getCasesStats,
+  deleteCasesForMonth,
   type MedicalCaseDto,
   type DictionaryVariableDto,
   type MedicalCasePage,
 } from '../../api/import';
+import ImportStats from './ImportStats';
 
 const MONTHS = [
   'Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень',
@@ -53,6 +56,8 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
   const [cases, setCases] = useState<MedicalCaseDto[]>([]);
   const [dictionary, setDictionary] = useState<DictionaryVariableDto[]>([]);
   const [loading, setLoading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [filters, setFilters] = useState({
@@ -66,17 +71,21 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
   );
 
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({
+    id: false,
+    idEmz: false,
     packageCode: false,
     serviceCode: false,
     interventionsCodes: false,
-    id: false,
-    idEmz: false,
+    startDate: false,
+    endDate: false,
   });
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    getDictionary().then(({ data }) => setDictionary(data));
+    getDictionary()
+      .then(({ data }) => setDictionary(data))
+      .catch(() => console.error('Не вдалося завантажити словник показників'));
   }, []);
 
   const fetchData = useCallback((
@@ -130,6 +139,17 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
     });
   };
 
+  const handleDeleteMonth = () => {
+    const ua = ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'];
+    if (!window.confirm(`Видалити всі епізоди за ${ua[gateMonth-1]} ${gateYear}? Перерахунки пов'язані з ними залишаться, але втратять прив'язку до епізоду.`)) return;
+    setDeleting(true);
+    setDeleteError(null);
+    deleteCasesForMonth(gateYear, gateMonth)
+      .then(() => { setCases([]); setPageMeta(null); setLoaded(false); })
+      .catch(() => setDeleteError('Не вдалося видалити'))
+      .finally(() => setDeleting(false));
+  };
+
   const handleSortToggle = (colId: string) => {
     if (!SORTABLE_COLS.has(colId)) return;
     setSorting((prev) => {
@@ -163,14 +183,42 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
       { id: 'reportMonth', accessorKey: 'reportMonth', header: 'Місяць' },
       { id: 'packageCode', accessorKey: 'packageCode', header: 'Пакет (код)' },
       { id: 'serviceCode', accessorKey: 'serviceCode', header: 'Послуга (код)' },
+      { id: 'treatmentDuration', accessorKey: 'treatmentDuration', header: 'Тривалість лікування' },
       { id: 'interventionsCodes', accessorFn: (r) => r.interventionsCodes?.join(', ') ?? '', header: 'Втручання' },
       { id: 'mainDiagnosis', accessorKey: 'mainDiagnosis', header: 'Діагноз' },
+      {
+        id: 'statInclusion',
+        accessorFn: (r) => r.statInclusion === null ? '' : r.statInclusion ? 'Так' : 'Ні',
+        header: 'У статистиці',
+      },
+      {
+        id: 'reportInclusion',
+        accessorFn: (r) => r.reportInclusion === null ? '' : r.reportInclusion ? 'Так' : 'Ні',
+        header: 'У звіті',
+      },
       { id: 'doctorName', accessorKey: 'doctorName', header: 'Лікар' },
       { id: 'reportPayableAmount', accessorKey: 'reportPayableAmount', header: 'Сума до сплати' },
+      {
+        id: 'startDate',
+        accessorFn: (r) => r.startDate ? new Date(r.startDate).toLocaleDateString('uk-UA') : '',
+        header: 'Дата початку',
+      },
+      {
+        id: 'endDate',
+        accessorFn: (r) => r.endDate ? new Date(r.endDate).toLocaleDateString('uk-UA') : '',
+        header: 'Дата закінчення',
+      },
       {
         id: 'esoDate',
         accessorFn: (r) => r.esoDate ? new Date(r.esoDate).toLocaleDateString('uk-UA') : '',
         header: 'Внесено до ЕСОЗ',
+      },
+      {
+        id: 'adjustmentAmounts',
+        accessorFn: (r) => r.adjustmentAmounts.length > 0
+          ? r.adjustmentAmounts.map((a) => a.toFixed(2)).join('; ')
+          : '',
+        header: 'Перерахунки',
       },
     ];
 
@@ -222,6 +270,7 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
 
   return (
     <div className="flex flex-col gap-4">
+      <ImportStats loader={getCasesStats} />
       {/* Gate: рік / місяць */}
       <div className="flex items-end gap-3 flex-wrap">
         <div className="flex flex-col gap-1">
@@ -250,7 +299,19 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
         >
           Завантажити
         </button>
+        {loaded && (
+          <button
+            onClick={handleDeleteMonth}
+            disabled={deleting}
+            className="text-xs px-4 py-1.5 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 disabled:opacity-50 transition-colors"
+          >
+            {deleting ? 'Видалення…' : 'Видалити місяць'}
+          </button>
+        )}
       </div>
+      {deleteError && (
+        <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{deleteError}</div>
+      )}
 
       {!loaded && (
         <p className="text-sm text-gray-400 text-center py-10">

@@ -4,7 +4,10 @@ import com.finstat.backend.import_excel.dto.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+
+
 
 public interface ImportService {
 
@@ -25,4 +28,18 @@ public interface ImportService {
     void deleteMappingRule(UUID id);
 
     MedicalCasePage getMedicalCases(MedicalCaseFilter filter, int page, int size, String sortBy, String sortDir);
+
+    List<MedicalCase> getCasesForPeriod(int year, int month);
+
+    Optional<MedicalCase> getCaseById(UUID id);
+
+    List<CaseAdjustmentDto> getAdjustments(int year, int month);
+
+    ImportStatsDto getCasesStats();
+
+    ImportStatsDto getAdjustmentsStats();
+
+    void deleteCasesForMonth(int year, int month);
+
+    void deleteAdjustmentsForMonth(int year, int month);
 }

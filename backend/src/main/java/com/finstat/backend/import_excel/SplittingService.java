@@ -26,12 +26,6 @@ class SplittingService {
         return new SplitResult(codes.toArray(new String[0]), rawText.trim());
     }
 
-    String firstCode(String rawText) {
-        if (rawText == null || rawText.isBlank()) return null;
-        Matcher matcher = CODE_PATTERN.matcher(rawText);
-        return matcher.find() ? matcher.group(1) : null;
-    }
-
     String firstToken(String rawText) {
         if (rawText == null || rawText.isBlank()) return null;
         return rawText.trim().split("\\s+")[0];

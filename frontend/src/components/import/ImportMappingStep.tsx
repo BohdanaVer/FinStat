@@ -7,7 +7,6 @@ import {
   type TriageResponse,
   type DictionaryVariableDto,
   type FuzzyMatch,
-  PERERAKHUNOK_CODE,
   REQUIRED_FIELDS_BY_TYPE,
 } from '../../api/import';
 
@@ -19,8 +18,6 @@ interface Props {
   onDone: () => void;
   onCancel: () => void;
 }
-
-const ADJUSTMENT_REQUIRED_KEY = 'amount';
 
 const CORE_FIELD_LABELS: Record<string, string> = {
   id_emz: 'ID ЕМЗ',
@@ -40,6 +37,7 @@ const CORE_FIELD_LABELS: Record<string, string> = {
   report_payable_amount: 'Сума до сплати (НСЗУ)',
   eso_date: 'Внесено до ЕСОЗ',
   amount: 'Сума перерахунку',
+  reason: 'Причина перерахунку',
 };
 
 export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, tableTypeCode, onDone, onCancel }: Props) {
@@ -58,7 +56,6 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
   const [error, setError] = useState<string | null>(null);
   const [exactOpen, setExactOpen] = useState(false);
 
-  const isPererakhunok = tableTypeCode === PERERAKHUNOK_CODE;
   const requiredKeys: string[] = REQUIRED_FIELDS_BY_TYPE[tableTypeCode] ?? [];
 
   useEffect(() => {
@@ -124,12 +121,10 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
     dictionary.some((v) => v.shortName.trim().toLowerCase() === shortName.trim().toLowerCase());
 
   const assignedCoreCount = Object.values(coreFieldMappings).filter(Boolean).length;
-  const missingAmountKey = isPererakhunok && !Object.values(mappings).includes(ADJUSTMENT_REQUIRED_KEY)
-    && !coreFieldMappings['amount'];
   const allUnmappedHandled = triageUnmappedFiltered.every((h) => !!mappings[h]);
   const allCoreAssigned = requiredKeys.every((k) => !!coreFieldMappings[k]);
 
-  const canSave = allUnmappedHandled && allCoreAssigned && !hasDuplicates() && !missingAmountKey;
+  const canSave = allUnmappedHandled && allCoreAssigned && !hasDuplicates();
 
   const handleSave = async () => {
     if (!canSave) return;
@@ -191,14 +186,6 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
       </div>
 
       {error && <p className="text-sm text-red-500">{error}</p>}
-
-      {/* BANNER: Перерахунок без amount */}
-      {isPererakhunok && missingAmountKey && (
-        <div className="border border-amber-300 bg-amber-50 rounded-xl px-4 py-3 text-sm text-amber-800">
-          Для типу <strong>Перерахунок</strong> необхідно призначити колонку з сумою на ключ{' '}
-          <code className="bg-amber-100 px-1 rounded">amount</code>.
-        </div>
-      )}
 
       {/* CORE FIELDS SECTION */}
       <section className="border border-blue-200 rounded-xl overflow-hidden">
@@ -388,9 +375,10 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
                         onChange={(e) => setNewVarForms((prev) => ({ ...prev, [rawHeader]: { ...prev[rawHeader], dataType: e.target.value } }))}
                         className="text-xs border border-gray-200 rounded px-2 py-1"
                       >
-                        <option value="STRING">STRING</option>
-                        <option value="NUMBER">NUMBER</option>
-                        <option value="BOOLEAN">BOOLEAN</option>
+                        <option value="STRING">Текст</option>
+                        <option value="NUMBER">Число</option>
+                        <option value="BOOLEAN">Так/Ні</option>
+                        <option value="DATE">Дата</option>
                       </select>
                       <button
                         onClick={() => handleCreateVar(rawHeader)}
@@ -405,9 +393,7 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
                     </div>
                     {newVarForms[rawHeader].shortName && isDuplicateShortName(newVarForms[rawHeader].shortName) && (
                       <p className="text-xs text-red-500">
-                        Показник з такою назвою вже існує:{' '}
-                        {dictionary.find((v) => v.shortName.trim().toLowerCase() === newVarForms[rawHeader].shortName.trim().toLowerCase())?.shortName}{' '}
-                        ({dictionary.find((v) => v.shortName.trim().toLowerCase() === newVarForms[rawHeader].shortName.trim().toLowerCase())?.systemKey})
+                        Показник з такою назвою вже існує.
                       </p>
                     )}
                   </div>

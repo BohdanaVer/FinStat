@@ -15,13 +15,18 @@ export default function MappingManagementScreen() {
   const [dictionary, setDictionary] = useState<DictionaryVariableDto[]>([]);
   const [rules, setRules] = useState<MappingRuleDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    getTableTypes().then(({ data }) => {
-      setTableTypes(data);
-      if (data.length > 0) setSelectedTypeId(data[0].id);
-    });
-    getDictionary().then(({ data }) => setDictionary(data));
+    getTableTypes()
+      .then(({ data }) => {
+        setTableTypes(data);
+        if (data.length > 0) setSelectedTypeId(data[0].id);
+      })
+      .catch(() => setError('Не вдалося завантажити типи звітів'));
+    getDictionary()
+      .then(({ data }) => setDictionary(data))
+      .catch(() => setError('Не вдалося завантажити довідник полів'));
   }, []);
 
   useEffect(() => {
@@ -29,12 +34,19 @@ export default function MappingManagementScreen() {
     setLoading(true);
     getMappingRules(selectedTypeId)
       .then(({ data }) => setRules(data))
+      .catch(() => setError('Не вдалося завантажити правила мапінгу'))
       .finally(() => setLoading(false));
   }, [selectedTypeId]);
 
   const handleDelete = async (id: string) => {
-    await deleteMappingRule(id);
-    setRules((prev) => prev.filter((r) => r.id !== id));
+    const prev = rules;
+    setRules((r) => r.filter((x) => x.id !== id));
+    try {
+      await deleteMappingRule(id);
+    } catch {
+      setRules(prev);
+      setError('Не вдалося видалити правило');
+    }
   };
 
   const ignoreRules = rules.filter((r) => r.systemKey === 'IGNORE');
@@ -46,6 +58,7 @@ export default function MappingManagementScreen() {
 
   return (
     <div className="flex flex-col gap-4">
+      {error && <p className="text-sm text-red-500">{error}</p>}
       <div className="flex items-center gap-4 flex-wrap">
         <h2 className="text-sm font-semibold text-gray-700">Керування мапінгом</h2>
         <div className="flex gap-2">

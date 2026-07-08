@@ -2,6 +2,7 @@ package com.finstat.backend.import_excel.dto;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -15,8 +16,13 @@ public record MedicalCaseDto(
     Integer treatmentDuration,
     String[] interventionsCodes,
     String mainDiagnosis,
+    Boolean statInclusion,
+    Boolean reportInclusion,
     String doctorName,
+    LocalDateTime startDate,
+    LocalDateTime endDate,
     BigDecimal reportPayableAmount,
     LocalDateTime esoDate,
+    List<BigDecimal> adjustmentAmounts,
     Map<String, Object> dynamicData
 ) {}

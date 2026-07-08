@@ -26,6 +26,12 @@ public class CaseAdjustment {
     @JoinColumn(name = "medical_case_id")
     private MedicalCase medicalCase;
 
+    @Column(name = "medical_case_id", insertable = false, updatable = false)
+    private UUID medicalCaseId;
+
+    @Column(name = "id_emz_ref", length = 100)
+    private String idEmzRef;
+
     @Column(name = "report_year")
     private Integer reportYear;
 
