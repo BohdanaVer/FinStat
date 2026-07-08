@@ -94,6 +94,41 @@ class CoefficientController {
     }
 
     // -------------------------------------------------------------------------
+    // Text period endpoints
+    // -------------------------------------------------------------------------
+
+    @GetMapping("/{id}/text-periods")
+    ResponseEntity<List<TextPeriodDto>> getTextPeriods(@PathVariable UUID id) {
+        return ResponseEntity.ok(coefficientService.getTextPeriods(id));
+    }
+
+    @PostMapping("/{id}/text-periods")
+    ResponseEntity<Void> changeTextValue(
+            @PathVariable UUID id,
+            @RequestBody TextPeriodChangeRequest req) {
+        coefficientService.changeTextValue(id, req);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/{id}/text-periods/{pid}/boundary")
+    ResponseEntity<Void> editTextPeriodBoundary(
+            @PathVariable UUID id,
+            @PathVariable UUID pid,
+            @RequestBody EditPeriodBoundaryRequest req) {
+        coefficientService.editTextPeriodBoundary(pid, req);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/{id}/text-periods/{pid}/value")
+    ResponseEntity<Void> editTextPeriodValue(
+            @PathVariable UUID id,
+            @PathVariable UUID pid,
+            @RequestBody EditTextPeriodValueRequest req) {
+        coefficientService.editTextPeriodValue(pid, req);
+        return ResponseEntity.noContent().build();
+    }
+
+    // -------------------------------------------------------------------------
     // Map/List endpoints
     // -------------------------------------------------------------------------
 

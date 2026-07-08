@@ -30,6 +30,15 @@ public interface CoefficientService {
 
     void editPeriodValue(UUID periodId, EditPeriodValueRequest req);
 
+    // Text periods
+    List<TextPeriodDto> getTextPeriods(UUID coeffId);
+
+    void changeTextValue(UUID coeffId, TextPeriodChangeRequest req);
+
+    void editTextPeriodBoundary(UUID periodId, EditPeriodBoundaryRequest req);
+
+    void editTextPeriodValue(UUID periodId, EditTextPeriodValueRequest req);
+
     // Map/List entries
     List<MapEntryDto> getMapEntries(UUID coeffId);
 
@@ -50,6 +59,8 @@ public interface CoefficientService {
 
     // Used by FormulaEngine in report_constructor module
     BigDecimal getScalarValue(String packageCode, String internalKey, String targetPeriod);
+
+    String getTextValue(String packageCode, String internalKey, String targetPeriod);
 
     BigDecimal getMapValue(String packageCode, String internalKey, String mapKey, String valueField, String targetPeriod);
 

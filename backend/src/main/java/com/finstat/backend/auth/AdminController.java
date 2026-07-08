@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
 
+
 @RestController
 @RequestMapping("/api/admin")
 @RequiredArgsConstructor
@@ -24,13 +25,9 @@ class AdminController {
     @PostMapping("/users")
     @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Create a new user (ADMIN only)")
-    public ResponseEntity<?> createUser(@Valid @RequestBody CreateUserRequest request) {
-        try {
-            User created = authService.createUser(request);
-            return ResponseEntity.status(HttpStatus.CREATED)
-                    .body(Map.of("id", created.getId(), "username", created.getUsername(), "role", created.getRole()));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
-        }
+    public ResponseEntity<Map<String, Object>> createUser(@Valid @RequestBody CreateUserRequest request) {
+        User created = authService.createUser(request);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(Map.of("id", created.getId(), "username", created.getUsername(), "role", created.getRole()));
     }
 }

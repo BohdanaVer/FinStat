@@ -46,6 +46,16 @@ class CoeffFunctions {
         }
     }
 
+    /** Returns string value of a TEXT-type coefficient active at targetPeriod. */
+    public String textCoef(String packageCode, String internalKey, String targetPeriod) {
+        try {
+            return coefficientService.getTextValue(packageCode, internalKey, targetPeriod);
+        } catch (Exception e) {
+            log.warn("textCoef({}, {}, {}) failed: {}", packageCode, internalKey, targetPeriod, e.getMessage());
+            return null;
+        }
+    }
+
     /** Returns all active map keys for a given coefficient at the target period.
      *  Use for prefix lists: #coeffFns.mapKeys(#pkg, 'ambulatory_list', #target_period) */
     public List<String> mapKeys(String packageCode, String internalKey, String targetPeriod) {

@@ -3,6 +3,7 @@ import {
   coefficientsApi,
   type CoefficientDefinitionDto,
   type ScalarPeriodDto,
+  type TextPeriodDto,
   type MapEntryDto,
   type MapPeriodDto,
   type MapPasteDiffResponse,
@@ -16,10 +17,11 @@ import { apiErr } from '../utils/apiError';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const TYPE_LABELS: Record<'SCALAR' | 'MAP' | 'LIST', string> = {
+const TYPE_LABELS: Record<'SCALAR' | 'MAP' | 'LIST' | 'TEXT', string> = {
   SCALAR: 'Числовий',
   MAP: 'Табличний',
   LIST: 'Список',
+  TEXT: 'Текстовий',
 };
 
 function currentMonth(): string {
@@ -31,13 +33,15 @@ function isActiveAt(validFrom: string, validTo: string | null, month: string): b
   return validFrom <= month && (validTo === null || validTo >= month);
 }
 
-function typeBadge(t: 'SCALAR' | 'MAP' | 'LIST') {
+function typeBadge(t: 'SCALAR' | 'MAP' | 'LIST' | 'TEXT') {
   const cls =
     t === 'SCALAR'
       ? 'bg-blue-100 text-blue-700'
       : t === 'MAP'
       ? 'bg-purple-100 text-purple-700'
-      : 'bg-green-100 text-green-700';
+      : t === 'LIST'
+      ? 'bg-green-100 text-green-700'
+      : 'bg-amber-100 text-amber-700';
   return (
     <span className={`ml-1 text-xs font-medium px-1.5 py-0.5 rounded ${cls}`}>{TYPE_LABELS[t]}</span>
   );
@@ -53,10 +57,11 @@ interface CreateModalProps {
 
 function CreateModal({ packageCode, onClose, onCreated }: CreateModalProps) {
   const [displayName, setDisplayName] = useState('');
-  const [coeffType, setCoeffType] = useState<'SCALAR' | 'MAP' | 'LIST'>('SCALAR');
+  const [coeffType, setCoeffType] = useState<'SCALAR' | 'MAP' | 'LIST' | 'TEXT'>('SCALAR');
   const [mapKeyLabel, setMapKeyLabel] = useState('');
   const [mapValueLabels, setMapValueLabels] = useState('');
   const [initialValue, setInitialValue] = useState('');
+  const [initialTextValue, setInitialTextValue] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -77,6 +82,9 @@ function CreateModal({ packageCode, onClose, onCreated }: CreateModalProps) {
         }),
         ...(coeffType === 'SCALAR' && initialValue !== ''
           ? { initialValue: parseFloat(initialValue) }
+          : {}),
+        ...(coeffType === 'TEXT' && initialTextValue !== ''
+          ? { initialTextValue }
           : {}),
       });
       onCreated(created);
@@ -107,7 +115,7 @@ function CreateModal({ packageCode, onClose, onCreated }: CreateModalProps) {
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-2">Тип</label>
             <div className="flex gap-4">
-              {(['SCALAR', 'MAP', 'LIST'] as const).map((t) => (
+              {(['SCALAR', 'MAP', 'LIST', 'TEXT'] as const).map((t) => (
                 <label key={t} className="flex items-center gap-1.5 text-sm cursor-pointer">
                   <input
                     type="radio"
@@ -158,6 +166,19 @@ function CreateModal({ packageCode, onClose, onCreated }: CreateModalProps) {
                 step="any"
                 value={initialValue}
                 onChange={(e) => setInitialValue(e.target.value)}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          )}
+          {coeffType === 'TEXT' && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Початкове значення
+              </label>
+              <input
+                type="text"
+                value={initialTextValue}
+                onChange={(e) => setInitialTextValue(e.target.value)}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -520,6 +541,241 @@ function ScalarPanel({ coeff }: ScalarPanelProps) {
           + Додати зміну
         </button>
       )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Text Detail Panel ────────────────────────────────────────────────────────
+
+interface TextPanelProps {
+  coeff: CoefficientDefinitionDto;
+}
+
+function TextPanel({ coeff }: TextPanelProps) {
+  const [periods, setPeriods] = useState<TextPeriodDto[]>([]);
+  const [loadingPeriods, setLoadingPeriods] = useState(false);
+  const [periodsError, setPeriodsError] = useState('');
+
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [addValidFrom, setAddValidFrom] = useState('');
+  const [addValidTo, setAddValidTo] = useState('');
+  const [addValue, setAddValue] = useState('');
+  const [addLoading, setAddLoading] = useState(false);
+  const [addError, setAddError] = useState('');
+
+  const [editState, setEditState] = useState<
+    Record<string, { type: 'boundary' | 'value'; inputVal: string; loading: boolean; error: string }>
+  >({});
+
+  const [showCurrentOnly, setShowCurrentOnly] = useState(false);
+  const [currentDate, setCurrentDate] = useState(currentMonth);
+
+  const loadPeriods = async () => {
+    setLoadingPeriods(true);
+    setPeriodsError('');
+    try {
+      const data = await coefficientsApi.getTextPeriods(coeff.id);
+      setPeriods(data);
+    } catch (err) {
+      setPeriodsError(apiErr(err));
+    } finally {
+      setLoadingPeriods(false);
+    }
+  };
+
+  useEffect(() => {
+    loadPeriods();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coeff.id]);
+
+  const handleAddChange = async (e: FormEvent) => {
+    e.preventDefault();
+    setAddError('');
+    setAddLoading(true);
+    try {
+      await coefficientsApi.changeTextValue(coeff.id, {
+        validFrom: addValidFrom,
+        ...(addValidTo ? { validTo: addValidTo } : {}),
+        value: addValue,
+      });
+      setShowAddForm(false);
+      setAddValidFrom('');
+      setAddValidTo('');
+      setAddValue('');
+      await loadPeriods();
+    } catch (err) {
+      setAddError(apiErr(err));
+    } finally {
+      setAddLoading(false);
+    }
+  };
+
+  const startEdit = (periodId: string, type: 'boundary' | 'value', currentVal: string) => {
+    setEditState((prev) => ({ ...prev, [periodId]: { type, inputVal: currentVal, loading: false, error: '' } }));
+  };
+
+  const cancelEdit = (periodId: string) => {
+    setEditState((prev) => { const next = { ...prev }; delete next[periodId]; return next; });
+  };
+
+  const commitEdit = async (periodId: string) => {
+    const es = editState[periodId];
+    if (!es) return;
+    setEditState((prev) => ({ ...prev, [periodId]: { ...prev[periodId], loading: true, error: '' } }));
+    try {
+      if (es.type === 'boundary') {
+        await coefficientsApi.editTextPeriodBoundary(coeff.id, periodId, { newValidFrom: es.inputVal });
+      } else {
+        await coefficientsApi.editTextPeriodValue(coeff.id, periodId, { newValue: es.inputVal });
+      }
+      cancelEdit(periodId);
+      await loadPeriods();
+    } catch (err) {
+      setEditState((prev) => ({ ...prev, [periodId]: { ...prev[periodId], loading: false, error: apiErr(err) } }));
+    }
+  };
+
+  const displayedPeriods = showCurrentOnly
+    ? periods.filter((p) => isActiveAt(p.validFrom, p.validTo, currentDate))
+    : periods;
+
+  return (
+    <div className="border border-gray-200 rounded-lg overflow-hidden mt-2">
+      <div className="px-3 py-2 bg-gray-50 border-b border-gray-200">
+        <span className="text-sm font-medium text-gray-700">Текстові значення</span>
+      </div>
+      <div className="p-4">
+        <div className="flex items-center gap-2 mb-3">
+          <label className="flex items-center gap-1.5 text-xs text-gray-500 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showCurrentOnly}
+              onChange={(e) => setShowCurrentOnly(e.target.checked)}
+              className="rounded"
+            />
+            Лише актуальні на
+            <input
+              type="text"
+              value={currentDate}
+              onChange={(e) => setCurrentDate(e.target.value)}
+              placeholder="2025-01"
+              className="border border-gray-300 rounded px-1.5 py-0.5 text-xs w-20 focus:outline-none focus:ring-1 focus:ring-blue-400"
+            />
+          </label>
+        </div>
+        {loadingPeriods && <p className="text-sm text-gray-500">Завантаження...</p>}
+        {periodsError && <p className="text-sm text-red-600">{periodsError}</p>}
+        {!loadingPeriods && displayedPeriods.length === 0 && !periodsError && (
+          <p className="text-sm text-gray-400 italic">
+            {showCurrentOnly ? `Немає активних значень на ${currentDate}` : 'Немає значень'}
+          </p>
+        )}
+        {displayedPeriods.length > 0 && (
+          <table className="w-full text-sm border-collapse">
+            <thead>
+              <tr className="bg-gray-50 text-gray-600">
+                <th className="text-left px-2 py-1 border border-gray-200">Дійсно з</th>
+                <th className="text-left px-2 py-1 border border-gray-200">Дійсно по</th>
+                <th className="text-left px-2 py-1 border border-gray-200">Значення</th>
+                <th className="text-left px-2 py-1 border border-gray-200">Дії</th>
+              </tr>
+            </thead>
+            <tbody>
+              {displayedPeriods.map((p, idx) => {
+                const es = editState[p.id];
+                const isFirst = idx === 0;
+                return (
+                  <tr key={p.id} className="border-b border-gray-100 hover:bg-gray-50">
+                    <td className="px-2 py-1.5 border border-gray-200 font-mono text-xs">
+                      {es?.type === 'boundary' ? (
+                        <span className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            value={es.inputVal}
+                            autoFocus
+                            onChange={(e) => setEditState((prev) => ({ ...prev, [p.id]: { ...prev[p.id], inputVal: e.target.value } }))}
+                            onKeyDown={(e) => { if (e.key === 'Enter') commitEdit(p.id); if (e.key === 'Escape') cancelEdit(p.id); }}
+                            onBlur={() => commitEdit(p.id)}
+                            placeholder="YYYY-MM"
+                            className="border border-gray-300 rounded px-1 py-0.5 w-24 text-xs focus:outline-none focus:ring-1 focus:ring-blue-400"
+                          />
+                          <button onClick={() => commitEdit(p.id)} disabled={es.loading} className="text-green-600 hover:text-green-800 disabled:opacity-50 text-xs">{es.loading ? '...' : '✓'}</button>
+                          <button onMouseDown={(e) => e.preventDefault()} onClick={() => cancelEdit(p.id)} className="text-gray-400 hover:text-gray-600 text-xs">✕</button>
+                        </span>
+                      ) : p.validFrom}
+                    </td>
+                    <td className="px-2 py-1.5 border border-gray-200 font-mono text-xs text-gray-500">{p.validTo ?? '—'}</td>
+                    <td className="px-2 py-1.5 border border-gray-200">
+                      {es?.type === 'value' ? (
+                        <span className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            value={es.inputVal}
+                            autoFocus
+                            onChange={(e) => setEditState((prev) => ({ ...prev, [p.id]: { ...prev[p.id], inputVal: e.target.value } }))}
+                            onKeyDown={(e) => { if (e.key === 'Enter') commitEdit(p.id); if (e.key === 'Escape') cancelEdit(p.id); }}
+                            onBlur={() => commitEdit(p.id)}
+                            className="border border-gray-300 rounded px-1 py-0.5 w-40 text-xs focus:outline-none focus:ring-1 focus:ring-blue-400"
+                          />
+                          <button onClick={() => commitEdit(p.id)} disabled={es.loading} className="text-green-600 hover:text-green-800 disabled:opacity-50 text-xs">{es.loading ? '...' : '✓'}</button>
+                          <button onMouseDown={(e) => e.preventDefault()} onClick={() => cancelEdit(p.id)} className="text-gray-400 hover:text-gray-600 text-xs">✕</button>
+                        </span>
+                      ) : <span className="font-mono text-xs">{p.value}</span>}
+                    </td>
+                    <td className="px-2 py-1.5 border border-gray-200">
+                      {es ? (
+                        <span className="flex items-center gap-1 flex-wrap text-xs">
+                          {es.error && <span className="text-red-600">{es.error}</span>}
+                        </span>
+                      ) : (
+                        <div className="flex gap-1 flex-wrap text-xs">
+                          {!isFirst && (
+                            <button onClick={() => startEdit(p.id, 'boundary', p.validFrom)} className="text-blue-600 hover:text-blue-800 underline">ред. межу</button>
+                          )}
+                          <button onClick={() => startEdit(p.id, 'value', p.value)} className="text-blue-600 hover:text-blue-800 underline">ред. знач.</button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+
+        {showAddForm ? (
+          <form onSubmit={handleAddChange} className="mt-3 p-3 border border-gray-200 rounded-lg bg-gray-50 space-y-2">
+            <p className="text-xs font-semibold text-gray-600 mb-1">Додати зміну</p>
+            <div className="flex flex-wrap gap-2">
+              <div className="flex flex-col gap-0.5">
+                <label className="text-xs text-gray-600">Дійсно з (YYYY-MM) *</label>
+                <input type="text" value={addValidFrom} onChange={(e) => setAddValidFrom(e.target.value)} placeholder="2026-01" required className="border border-gray-300 rounded px-2 py-1 text-xs w-28 focus:outline-none focus:ring-1 focus:ring-blue-400" />
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <label className="text-xs text-gray-600">Дійсно по (YYYY-MM)</label>
+                <input type="text" value={addValidTo} onChange={(e) => setAddValidTo(e.target.value)} placeholder="необов'язково" className="border border-gray-300 rounded px-2 py-1 text-xs w-28 focus:outline-none focus:ring-1 focus:ring-blue-400" />
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <label className="text-xs text-gray-600">Значення *</label>
+                <input type="text" value={addValue} onChange={(e) => setAddValue(e.target.value)} required className="border border-gray-300 rounded px-2 py-1 text-xs w-40 focus:outline-none focus:ring-1 focus:ring-blue-400" />
+              </div>
+            </div>
+            {addError && <p className="text-xs text-red-600">{addError}</p>}
+            <div className="flex gap-2">
+              <button type="submit" disabled={addLoading} className="text-sm px-3 py-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50">
+                {addLoading ? 'Збереження...' : 'Зберегти'}
+              </button>
+              <button type="button" onClick={() => { setShowAddForm(false); setAddError(''); }} className="text-sm px-3 py-1 border border-gray-300 rounded-lg text-gray-600 hover:text-gray-800">
+                Скасувати
+              </button>
+            </div>
+          </form>
+        ) : (
+          <button onClick={() => setShowAddForm(true)} className="mt-3 text-sm text-blue-600 hover:text-blue-800 underline">
+            + Додати зміну
+          </button>
+        )}
       </div>
     </div>
   );
@@ -1604,12 +1860,9 @@ function DetailPanel({ coeff, packages, onUpdated, onDeleted, onRestored }: Deta
 
       <hr className="border-gray-200 my-3" />
 
-      {coeff.coeffType === 'SCALAR' && (
-        <ScalarPanel coeff={coeff} />
-      )}
-      {(coeff.coeffType === 'MAP' || coeff.coeffType === 'LIST') && (
-        <MapPanel coeff={coeff} />
-      )}
+      {coeff.coeffType === 'SCALAR' && <ScalarPanel coeff={coeff} />}
+      {coeff.coeffType === 'TEXT' && <TextPanel coeff={coeff} />}
+      {(coeff.coeffType === 'MAP' || coeff.coeffType === 'LIST') && <MapPanel coeff={coeff} />}
     </div>
   );
 }
@@ -1618,12 +1871,18 @@ function DetailPanel({ coeff, packages, onUpdated, onDeleted, onRestored }: Deta
 
 export default function CoefficientsPage() {
   const [packages, setPackages] = useState<PackageDto[]>([]);
-  const [packageCode, setPackageCode] = useState('');
+  const [packageCode, setPackageCode] = useState(() => localStorage.getItem('coef_package') ?? '');
   const [coefficients, setCoefficients] = useState<CoefficientDefinitionDto[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState('');
   const [selected, setSelected] = useState<CoefficientDefinitionDto | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('coef_sidebar') !== 'closed');
+  const toggleSidebar = () => {
+    const next = !sidebarOpen;
+    setSidebarOpen(next);
+    localStorage.setItem('coef_sidebar', next ? 'open' : 'closed');
+  };
 
   // "+" add / "×" delete package inline state
   const [addingPackage, setAddingPackage] = useState(false);
@@ -1636,8 +1895,14 @@ export default function CoefficientsPage() {
     try {
       const { data } = await getPackages();
       setPackages(data);
-      if (data.length > 0 && !packageCode) {
-        setPackageCode(data[0].code);
+      if (data.length > 0) {
+        setPackageCode(prev => {
+          const saved = prev || localStorage.getItem('coef_package') || '';
+          const valid = data.find(p => p.code === saved);
+          const code = valid ? saved : data[0].code;
+          localStorage.setItem('coef_package', code);
+          return code;
+        });
       }
     } catch {
       // packages load is best-effort; fallback to empty
@@ -1728,22 +1993,20 @@ export default function CoefficientsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-100 flex flex-col">
+    <div className="h-screen flex flex-col bg-gray-100">
       <NavBar />
       {/* Top bar */}
-      <div className="bg-white border-b border-gray-200 px-4 py-3 flex items-center gap-4">
-        <h1 className="text-lg font-bold text-gray-800 flex-1">Довідники коефіцієнтів</h1>
+      <div className="bg-white border-b border-gray-200 px-5 py-4 flex items-center gap-4 shrink-0">
+        <h1 className="text-lg font-semibold text-gray-800 flex-1">Довідники коефіцієнтів</h1>
         <div className="flex items-center gap-2">
           <label className="text-sm text-gray-600 font-medium">Пакет:</label>
           <select
             value={packageCode}
-            onChange={(e) => setPackageCode(e.target.value)}
-            className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            onChange={(e) => { setPackageCode(e.target.value); localStorage.setItem('coef_package', e.target.value); }}
+            className="border border-gray-300 rounded-lg px-3 h-7 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             {packages.map((p) => (
-              <option key={p.id} value={p.code}>
-                {PACKAGE_DISPLAY(p)}
-              </option>
+              <option key={p.id} value={p.code}>{PACKAGE_DISPLAY(p)}</option>
             ))}
           </select>
           {addingPackage ? (
@@ -1758,42 +2021,21 @@ export default function CoefficientsPage() {
                   if (e.key === 'Escape') { setAddingPackage(false); setNewPackageCode(''); setAddPackageError(''); }
                 }}
                 placeholder="Назва пакету"
-                className="border border-gray-300 rounded px-2 py-1 text-sm w-32 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                className="border border-gray-300 rounded px-2 h-7 text-sm w-32 focus:outline-none focus:ring-2 focus:ring-blue-400"
               />
-              <button
-                onClick={handleAddPackage}
-                className="text-sm text-green-600 hover:text-green-800 font-medium"
-              >
-                ✓
-              </button>
+              <button onClick={handleAddPackage} className="text-sm text-green-600 hover:text-green-800 font-medium">✓</button>
               <button
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { setAddingPackage(false); setNewPackageCode(''); setAddPackageError(''); }}
                 className="text-sm text-gray-400 hover:text-gray-600"
-              >
-                ✕
-              </button>
-              {addPackageError && (
-                <span className="text-xs text-red-600">{addPackageError}</span>
-              )}
+              >✕</button>
+              {addPackageError && <span className="text-xs text-red-600">{addPackageError}</span>}
             </span>
           ) : (
             <>
-              <button
-                onClick={() => setAddingPackage(true)}
-                title="Додати пакет"
-                className="text-sm w-7 h-7 flex items-center justify-center border border-gray-300 rounded hover:bg-gray-50 text-gray-600 hover:text-gray-800"
-              >
-                +
-              </button>
+              <button onClick={() => setAddingPackage(true)} title="Додати пакет" className="text-sm w-7 h-7 flex items-center justify-center border border-gray-300 rounded hover:bg-gray-50 text-gray-600 hover:text-gray-800">+</button>
               {packages.length > 1 && (
-                <button
-                  onClick={() => setShowDeletePackageConfirm(true)}
-                  title="Видалити поточний пакет"
-                  className="text-sm w-7 h-7 flex items-center justify-center border border-red-200 rounded hover:bg-red-50 text-red-400 hover:text-red-600"
-                >
-                  ×
-                </button>
+                <button onClick={() => setShowDeletePackageConfirm(true)} title="Видалити поточний пакет" className="text-sm w-7 h-7 flex items-center justify-center border border-red-200 rounded hover:bg-red-50 text-red-400 hover:text-red-600">×</button>
               )}
             </>
           )}
@@ -1801,58 +2043,59 @@ export default function CoefficientsPage() {
       </div>
 
       {/* Main layout */}
-      <div className="flex flex-1 overflow-hidden" style={{ height: 'calc(100vh - 57px)' }}>
-        {/* Left panel */}
-        <div className="w-64 shrink-0 bg-white border-r border-gray-200 flex flex-col overflow-hidden">
-          <div className="p-3 border-b border-gray-200">
-            <button
-              onClick={() => setShowCreateModal(true)}
-              className="w-full text-sm bg-blue-600 hover:bg-blue-700 text-white font-medium py-1.5 rounded-lg transition-colors"
-            >
-              + Новий коефіцієнт
-            </button>
-          </div>
-          <div className="flex-1 overflow-y-auto">
-            {loadingList && (
-              <p className="text-sm text-gray-500 p-3">Завантаження...</p>
-            )}
-            {listError && (
-              <p className="text-sm text-red-600 p-3">{listError}</p>
-            )}
-            {!loadingList && coefficients.length === 0 && !listError && (
-              <p className="text-sm text-gray-400 italic p-3">Немає коефіцієнтів</p>
-            )}
-            <ul>
-              {coefficients.map((c) => (
-                <li key={c.id}>
-                  <button
-                    onClick={() => setSelected(c)}
-                    className={`w-full text-left px-3 py-2 text-sm border-b border-gray-100 hover:bg-blue-50 transition-colors ${
-                      selected?.id === c.id ? 'bg-blue-100 border-l-2 border-l-blue-500' : ''
-                    } ${c.isDeleted ? 'opacity-60' : ''}`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span
-                        className={`truncate font-medium ${
-                          c.isDeleted ? 'text-gray-400 line-through' : 'text-gray-800'
-                        }`}
-                      >
-                        {c.displayName}
-                      </span>
-                      {typeBadge(c.coeffType)}
-                    </div>
-                    <div className="text-xs text-gray-400 font-mono mt-0.5 truncate">{c.internalKey}</div>
-                    {c.isDeleted && (
-                      <div className="text-xs text-red-400 mt-0.5">
-                        (деактивовано від {c.deletedFrom})
+      <div className="flex flex-1 min-h-0">
+        {/* Sidebar (collapsible) */}
+        {sidebarOpen ? (
+          <aside className="w-56 shrink-0 bg-white border-r border-gray-200 flex flex-col">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-gray-100 shrink-0">
+              <span className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Коефіцієнти</span>
+              <button onClick={toggleSidebar} className="text-gray-400 hover:text-gray-600 text-sm px-1" title="Згорнути">‹</button>
+            </div>
+            <div className="px-3 pt-3 pb-2 shrink-0">
+              <button
+                onClick={() => setShowCreateModal(true)}
+                className="w-full text-sm bg-blue-600 hover:bg-blue-700 text-white font-medium py-1.5 rounded-lg transition-colors"
+              >
+                + Новий коефіцієнт
+              </button>
+            </div>
+            <hr className="border-gray-200" />
+            <div className="flex-1 overflow-y-auto">
+              {loadingList && <p className="text-sm text-gray-500 p-3">Завантаження...</p>}
+              {listError && <p className="text-sm text-red-600 p-3">{listError}</p>}
+              {!loadingList && coefficients.length === 0 && !listError && (
+                <p className="text-sm text-gray-400 italic p-3">Немає коефіцієнтів</p>
+              )}
+              <ul>
+                {coefficients.map((c) => (
+                  <li key={c.id}>
+                    <button
+                      onClick={() => setSelected(c)}
+                      className={`w-full text-left px-3 py-2 text-sm border-b border-gray-100 hover:bg-blue-50 transition-colors ${
+                        selected?.id === c.id ? 'bg-blue-100 border-l-2 border-l-blue-500' : ''
+                      } ${c.isDeleted ? 'opacity-60' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className={`truncate font-medium ${c.isDeleted ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
+                          {c.displayName}
+                        </span>
+                        {typeBadge(c.coeffType)}
                       </div>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
+                      <div className="text-xs text-gray-400 font-mono mt-0.5 truncate">{c.internalKey}</div>
+                      {c.isDeleted && (
+                        <div className="text-xs text-red-400 mt-0.5">(деактивовано від {c.deletedFrom})</div>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </aside>
+        ) : (
+          <div className="w-9 shrink-0 bg-white border-r border-gray-200 flex flex-col items-center pt-3">
+            <button onClick={toggleSidebar} className="text-gray-400 hover:text-gray-600 text-sm px-1" title="Розгорнути">›</button>
           </div>
-        </div>
+        )}
 
         {/* Right panel */}
         <div className="flex-1 overflow-hidden bg-white">

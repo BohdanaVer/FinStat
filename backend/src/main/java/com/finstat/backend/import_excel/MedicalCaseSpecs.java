@@ -28,4 +28,11 @@ class MedicalCaseSpecs {
         return (root, q, cb) -> (code == null || code.isBlank()) ? cb.conjunction()
                 : cb.like(cb.lower(root.get("mainDiagnosis")), "%" + code.toLowerCase() + "%");
     }
+
+    static Specification<MedicalCase> noDate() {
+        return (root, q, cb) -> cb.or(
+                cb.isNull(root.get("reportYear")),
+                cb.isNull(root.get("reportMonth"))
+        );
+    }
 }

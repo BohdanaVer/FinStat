@@ -12,6 +12,8 @@ import java.util.UUID;
 
 interface CaseAdjustmentRepository extends JpaRepository<CaseAdjustment, UUID> {
 
+    long countByReportYearIsNotNullAndReportMonthIsNotNull();
+
     @EntityGraph(attributePaths = {"medicalCase"})
     List<CaseAdjustment> findByReportYearAndReportMonth(Integer year, Integer month);
 

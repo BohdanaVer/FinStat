@@ -1484,8 +1484,20 @@ export default function ConstructorPage() {
   const [remarks, setRemarks] = useState<RemarkDto[]>([]);
   const [remarksLoading, setRemarksLoading] = useState(false);
 
-  // Active tab
-  const [tab, setTab] = useState<MainTab>('columns');
+  // Active tab (persisted)
+  const [tab, setTab] = useState<MainTab>(() => {
+    const s = localStorage.getItem('constructor_tab');
+    return (s === 'columns' || s === 'remarks' || s === 'results') ? s : 'columns';
+  });
+  const switchTab = (t: MainTab) => { setTab(t); localStorage.setItem('constructor_tab', t); };
+
+  const [toolbarOpen, setToolbarOpen] = useState(() => localStorage.getItem('constructor_toolbar') !== 'closed');
+  const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('constructor_sidebar') !== 'closed');
+  const toggleSidebar = () => {
+    const next = !sidebarOpen;
+    setSidebarOpen(next);
+    localStorage.setItem('constructor_sidebar', next ? 'open' : 'closed');
+  };
 
   // Row filter
   const [filterExpanded, setFilterExpanded] = useState(false);
@@ -1632,65 +1644,71 @@ export default function ConstructorPage() {
   return (
     <FieldsCtx.Provider value={fieldOptions}>
     <PackagesCtx.Provider value={availablePackages}>
-    <div className="min-h-screen bg-gray-50 flex flex-col">
+    <div className="h-screen flex flex-col bg-gray-50">
       <NavBar />
       {/* Page header */}
-      <header className="bg-white border-b border-gray-200 px-6 py-4">
+      <div className="bg-white border-b border-gray-200 px-5 py-4 flex items-center gap-4 shrink-0">
         <h1 className="text-lg font-semibold text-gray-800">Конструктор звітів</h1>
-      </header>
+      </div>
 
-      <div className="flex flex-1 overflow-hidden">
-        {/* ── Left panel: template list ── */}
-        <aside className="w-56 shrink-0 bg-white border-r border-gray-200 flex flex-col">
-          <div className="px-4 py-3 border-b border-gray-100">
-            <span className="text-xs font-semibold text-gray-400 uppercase tracking-wider">
-              Шаблони
-            </span>
-          </div>
-
-          {templatesErr && (
-            <div className="px-3 py-2">
-              <ErrorBanner msg={templatesErr} />
+      <div className="flex flex-1 min-h-0">
+        {/* ── Left panel: template list (collapsible) ── */}
+        {sidebarOpen ? (
+          <aside className="w-56 shrink-0 bg-white border-r border-gray-200 flex flex-col">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-gray-100 shrink-0">
+              <span className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Шаблони</span>
+              <button onClick={toggleSidebar} className="text-gray-400 hover:text-gray-600 text-sm px-1" title="Згорнути">‹</button>
             </div>
-          )}
-
-          {templatesLoading ? (
-            <div className="flex items-center gap-2 px-4 py-3 text-sm text-gray-400">
-              <Spinner /> Завантаження…
+            <div className="px-3 pt-3 pb-2 shrink-0">
+              <button
+                onClick={handleCreateTemplate}
+                className="w-full text-sm bg-blue-600 hover:bg-blue-700 text-white font-medium py-1.5 rounded-lg transition-colors"
+              >
+                + Новий шаблон
+              </button>
             </div>
-          ) : (
-            <ul className="flex-1 overflow-y-auto py-1">
-              {templates.map(t => (
-                <li key={t.id}>
-                  <button
-                    onClick={() => setSelectedId(t.id)}
-                    className={`w-full text-left px-4 py-2.5 text-sm flex items-center gap-1.5 transition-colors ${
-                      selectedId === t.id
-                        ? 'bg-blue-50 text-blue-700 font-medium'
-                        : 'text-gray-700 hover:bg-gray-50'
-                    }`}
-                  >
-                    <span className="truncate flex-1">{t.name}</span>
-                    {t.isMain && (
-                      <span className="text-amber-500 shrink-0" title="Основний">
-                        ☆
-                      </span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+            <hr className="border-gray-200" />
 
-          <div className="px-3 py-3 border-t border-gray-100">
-            <button
-              onClick={handleCreateTemplate}
-              className="w-full text-xs px-3 py-2 border border-dashed border-gray-300 rounded-lg text-gray-500 hover:border-blue-400 hover:text-blue-600 transition-colors"
-            >
-              + Новий шаблон
-            </button>
+            {templatesErr && (
+              <div className="px-3 py-2 shrink-0">
+                <ErrorBanner msg={templatesErr} />
+              </div>
+            )}
+
+            {templatesLoading ? (
+              <div className="flex items-center gap-2 px-4 py-3 text-sm text-gray-400">
+                <Spinner /> Завантаження…
+              </div>
+            ) : (
+              <ul className="flex-1 overflow-y-auto py-1">
+                {templates.length === 0 && (
+                  <li className="px-4 py-3 text-sm text-gray-400 italic">Немає шаблонів</li>
+                )}
+                {templates.map(t => (
+                  <li key={t.id}>
+                    <button
+                      onClick={() => setSelectedId(t.id)}
+                      className={`w-full text-left px-4 py-2.5 text-sm flex items-center gap-1.5 transition-colors ${
+                        selectedId === t.id
+                          ? 'bg-blue-50 text-blue-700 font-medium border-r-2 border-blue-600'
+                          : 'text-gray-700 hover:bg-gray-50'
+                      }`}
+                    >
+                      <span className="truncate flex-1">{t.name}</span>
+                      {t.isMain && (
+                        <span className="text-amber-500 shrink-0" title="Основний">☆</span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+        ) : (
+          <div className="w-9 shrink-0 bg-white border-r border-gray-200 flex flex-col items-center pt-3">
+            <button onClick={toggleSidebar} className="text-gray-400 hover:text-gray-600 text-sm px-1" title="Розгорнути">›</button>
           </div>
-        </aside>
+        )}
 
         {/* ── Right panel: template detail ── */}
         <main className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-4">
@@ -1709,18 +1727,12 @@ export default function ConstructorPage() {
                   </span>
                 )}
                 {!selected.isMain && (
-                  <button
-                    onClick={handleSetMain}
-                    className="text-xs px-3 py-1 border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50"
-                  >
+                  <button onClick={handleSetMain} className="text-xs px-3 py-1 border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">
                     Зробити основним
                   </button>
                 )}
                 <div className="flex-1" />
-                <button
-                  onClick={handleDeleteTemplate}
-                  className="text-xs px-3 py-1.5 border border-red-200 text-red-500 rounded-lg hover:bg-red-50"
-                >
+                <button onClick={handleDeleteTemplate} className="text-xs px-3 py-1.5 border border-red-200 text-red-500 rounded-lg hover:bg-red-50">
                   Видалити
                 </button>
               </div>
@@ -1729,50 +1741,50 @@ export default function ConstructorPage() {
 
               {/* Row filter */}
               <div className="border border-gray-200 rounded-xl overflow-hidden">
-                <button
-                  onClick={() => setFilterExpanded(e => !e)}
-                  className="w-full flex items-center gap-2 px-4 py-3 bg-gray-50 text-sm text-gray-700 hover:bg-gray-100 text-left"
-                >
-                  <span className="text-gray-400">{filterExpanded ? '▼' : '▶'}</span>
-                  Рядковий фільтр
-                  {selected.rowFilterExpr && (
-                    <span className="text-xs text-indigo-500 font-mono truncate max-w-xs">
-                      {selected.rowFilterExpr}
-                    </span>
+                  <button
+                    onClick={() => setFilterExpanded(e => !e)}
+                    className="w-full flex items-center gap-2 px-4 py-3 bg-gray-50 text-sm text-gray-700 hover:bg-gray-100 text-left"
+                  >
+                    <span className="text-gray-400">{filterExpanded ? '▼' : '▶'}</span>
+                    Рядковий фільтр
+                    {selected.rowFilterExpr && (
+                      <span className="text-xs text-indigo-500 font-mono truncate max-w-xs">
+                        {selected.rowFilterExpr}
+                      </span>
+                    )}
+                  </button>
+                  {filterExpanded && (
+                    <div className="flex flex-col gap-2 p-4 border-t border-gray-100">
+                      {filterErr && <ErrorBanner msg={filterErr} />}
+                      <div className="flex justify-end">
+                        <VarPicker onInsert={v => setFilterExpr(prev => prev ? prev + ' ' + v : v)} />
+                      </div>
+                      <textarea
+                        className="border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono w-full h-20 resize-none focus:outline-none focus:ring-1 focus:ring-blue-400"
+                        value={filterExpr}
+                        onChange={e => setFilterExpr(e.target.value)}
+                        placeholder="SpEL вираз, напр: #stat_inclusion == true"
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          onClick={handleSaveFilter}
+                          disabled={filterSaving}
+                          className="text-sm px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
+                        >
+                          {filterSaving && <Spinner />}
+                          Зберегти
+                        </button>
+                      </div>
+                    </div>
                   )}
-                </button>
-                {filterExpanded && (
-                  <div className="flex flex-col gap-2 p-4 border-t border-gray-100">
-                    {filterErr && <ErrorBanner msg={filterErr} />}
-                    <div className="flex justify-end">
-                      <VarPicker onInsert={v => setFilterExpr(prev => prev ? prev + ' ' + v : v)} />
-                    </div>
-                    <textarea
-                      className="border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono w-full h-20 resize-none focus:outline-none focus:ring-1 focus:ring-blue-400"
-                      value={filterExpr}
-                      onChange={e => setFilterExpr(e.target.value)}
-                      placeholder="SpEL вираз, напр: #stat_inclusion == true"
-                    />
-                    <div className="flex justify-end">
-                      <button
-                        onClick={handleSaveFilter}
-                        disabled={filterSaving}
-                        className="text-sm px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
-                      >
-                        {filterSaving && <Spinner />}
-                        Зберегти
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+                </div>
 
               {/* Tabs */}
               <div className="border-b border-gray-200 flex gap-1">
                 {tabs.map(t => (
                   <button
                     key={t.id}
-                    onClick={() => setTab(t.id)}
+                    onClick={() => switchTab(t.id)}
                     className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
                       tab === t.id
                         ? 'border-blue-600 text-blue-600'

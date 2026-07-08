@@ -2,6 +2,8 @@ import { useState, type FormEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { createUser } from '../api/auth';
+import NavBar from '../components/NavBar';
+import { apiErr } from '../utils/apiError';
 
 const ROLES = ['ASU', 'HR', 'ADMIN'] as const;
 
@@ -33,15 +35,16 @@ export default function AdminUsersPage() {
       setPassword('');
       setRole('ASU');
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
-      setError(msg ?? 'Помилка створення користувача');
+      setError(apiErr(err));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-gray-100 flex flex-col items-center justify-center gap-4">
+    <div className="min-h-screen bg-gray-100 flex flex-col">
+      <NavBar />
+      <div className="flex flex-col items-center justify-center flex-1 gap-4">
       <div className="bg-white rounded-2xl shadow-md p-10 w-full max-w-sm">
         <h1 className="text-xl font-bold text-gray-800 mb-6">Додавання користувача</h1>
 
@@ -98,6 +101,7 @@ export default function AdminUsersPage() {
       >
         Вийти
       </button>
+      </div>
     </div>
   );
 }

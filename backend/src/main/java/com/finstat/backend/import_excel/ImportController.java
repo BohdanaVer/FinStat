@@ -84,6 +84,17 @@ class ImportController {
         return ResponseEntity.ok(importService.getAdjustmentsStats());
     }
 
+    @GetMapping("/zvit-stats")
+    ResponseEntity<ZvitStatsDto> getZvitStats() {
+        return ResponseEntity.ok(importService.getZvitStats());
+    }
+
+    @DeleteMapping("/cases/no-date")
+    ResponseEntity<Void> deleteCasesWithNoDate() {
+        importService.deleteCasesWithNoDate();
+        return ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("/cases")
     ResponseEntity<Void> deleteCasesForMonth(
             @RequestParam Integer year,
@@ -100,10 +111,24 @@ class ImportController {
         return ResponseEntity.noContent().build();
     }
 
+    @DeleteMapping("/cases/{id}")
+    ResponseEntity<Void> deleteCaseById(@PathVariable UUID id) {
+        importService.deleteCaseById(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/cases/{id}")
+    ResponseEntity<MedicalCaseDto> updateCase(
+            @PathVariable UUID id,
+            @RequestBody UpdateMedicalCaseRequest request) {
+        return ResponseEntity.ok(importService.updateCase(id, request));
+    }
+
     @GetMapping("/cases")
     ResponseEntity<MedicalCasePage> getMedicalCases(
-            @RequestParam Integer year,
-            @RequestParam Integer month,
+            @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) Integer month,
+            @RequestParam(defaultValue = "false") boolean noDate,
             @RequestParam(defaultValue = "") String doctorName,
             @RequestParam(defaultValue = "") String packageCode,
             @RequestParam(defaultValue = "") String mainDiagnosis,
@@ -112,7 +137,7 @@ class ImportController {
             @RequestParam(defaultValue = "reportYear") String sortBy,
             @RequestParam(defaultValue = "desc") String sortDir) {
 
-        MedicalCaseFilter filter = new MedicalCaseFilter(year, month, doctorName, packageCode, mainDiagnosis);
+        MedicalCaseFilter filter = new MedicalCaseFilter(year, month, doctorName, packageCode, mainDiagnosis, noDate);
         return ResponseEntity.ok(importService.getMedicalCases(filter, page, size, sortBy, sortDir));
     }
 }

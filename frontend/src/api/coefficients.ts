@@ -5,7 +5,7 @@ export interface CoefficientDefinitionDto {
   packageCode: string;
   internalKey: string;
   displayName: string;
-  coeffType: 'SCALAR' | 'MAP' | 'LIST';
+  coeffType: 'SCALAR' | 'MAP' | 'LIST' | 'TEXT';
   mapKeyLabel: string | null;
   mapValueLabels: string[] | null;
   isDeleted: boolean;
@@ -53,10 +53,11 @@ export interface MapPasteDiffResponse {
 export interface CreateCoefficientRequest {
   packageCode: string;
   displayName: string;
-  coeffType: 'SCALAR' | 'MAP' | 'LIST';
+  coeffType: 'SCALAR' | 'MAP' | 'LIST' | 'TEXT';
   mapKeyLabel?: string;
   mapValueLabels?: string[];
   initialValue?: number;
+  initialTextValue?: string;
 }
 
 export interface UpdateCoefficientMetaRequest {
@@ -77,6 +78,23 @@ export interface EditPeriodBoundaryRequest {
 
 export interface EditPeriodValueRequest {
   newValue: number;
+}
+
+export interface TextPeriodDto {
+  id: string;
+  validFrom: string;
+  validTo: string | null;
+  value: string;
+}
+
+export interface TextPeriodChangeRequest {
+  validFrom: string;
+  validTo?: string;
+  value: string;
+}
+
+export interface EditTextPeriodValueRequest {
+  newValue: string;
 }
 
 export interface MapPasteRequest {
@@ -149,4 +167,16 @@ export const coefficientsApi = {
 
   shareToPackage: (id: string, targetPackageCode: string) =>
     api.post<CoefficientDefinitionDto>(`/coefficients/${id}/share`, { targetPackageCode }).then(r => r.data),
+
+  getTextPeriods: (id: string) =>
+    api.get<TextPeriodDto[]>(`/coefficients/${id}/text-periods`).then(r => r.data),
+
+  changeTextValue: (id: string, req: TextPeriodChangeRequest) =>
+    api.post(`/coefficients/${id}/text-periods`, req),
+
+  editTextPeriodBoundary: (id: string, periodId: string, req: EditPeriodBoundaryRequest) =>
+    api.put(`/coefficients/${id}/text-periods/${periodId}/boundary`, req),
+
+  editTextPeriodValue: (id: string, periodId: string, req: EditTextPeriodValueRequest) =>
+    api.put(`/coefficients/${id}/text-periods/${periodId}/value`, req),
 };

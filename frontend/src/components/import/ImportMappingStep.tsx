@@ -252,26 +252,70 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
                 <div key={m.rawHeader} className="flex items-center gap-3 px-4 py-2 bg-white text-sm">
                   <span className="text-gray-600 flex-1">{m.rawHeader}</span>
                   {editingExact.has(m.rawHeader) ? (
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={mappings[m.rawHeader] ?? m.systemKey}
-                        onChange={(e) => setMapping(m.rawHeader, e.target.value)}
-                        className="text-xs border border-gray-200 rounded px-2 py-1"
-                      >
-                        {dictionary.map((v) => (
-                          <option key={v.systemKey} value={v.systemKey}>{v.shortName}</option>
-                        ))}
-                        <option value="IGNORE">Ігнорувати</option>
-                      </select>
-                      <button
-                        onClick={() => {
-                          setEditingExact((prev) => { const s = new Set(prev); s.delete(m.rawHeader); return s; });
-                          setMapping(m.rawHeader, m.systemKey);
-                        }}
-                        className="text-xs text-gray-400 hover:text-gray-600"
-                      >
-                        Скасувати
-                      </button>
+                    <div className="flex flex-col gap-1.5">
+                      {newVarForms[m.rawHeader] ? (
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-2">
+                            <input
+                              placeholder="Назва показника"
+                              value={newVarForms[m.rawHeader].shortName}
+                              onChange={(e) => setNewVarForms((prev) => ({ ...prev, [m.rawHeader]: { ...prev[m.rawHeader], shortName: e.target.value } }))}
+                              className="text-xs border border-gray-300 rounded px-2 py-1 flex-1"
+                            />
+                            <select
+                              value={newVarForms[m.rawHeader].dataType}
+                              onChange={(e) => setNewVarForms((prev) => ({ ...prev, [m.rawHeader]: { ...prev[m.rawHeader], dataType: e.target.value } }))}
+                              className="text-xs border border-gray-200 rounded px-2 py-1"
+                            >
+                              <option value="STRING">Текст</option>
+                              <option value="NUMBER">Число</option>
+                              <option value="BOOLEAN">Так/Ні</option>
+                              <option value="DATE">Дата</option>
+                            </select>
+                            <button
+                              onClick={() => handleCreateVar(m.rawHeader)}
+                              disabled={isDuplicateShortName(newVarForms[m.rawHeader].shortName)}
+                              className="text-xs px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40"
+                            >
+                              Зберегти
+                            </button>
+                            <button onClick={() => setNewVarForms((prev) => { const c = { ...prev }; delete c[m.rawHeader]; return c; })} className="text-xs text-gray-400 hover:text-gray-600">
+                              Скасувати
+                            </button>
+                          </div>
+                          {newVarForms[m.rawHeader].shortName && isDuplicateShortName(newVarForms[m.rawHeader].shortName) && (
+                            <p className="text-xs text-red-500">Показник з такою назвою вже існує.</p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={mappings[m.rawHeader] ?? m.systemKey}
+                            onChange={(e) => setMapping(m.rawHeader, e.target.value)}
+                            className="text-xs border border-gray-200 rounded px-2 py-1"
+                          >
+                            {dictionary.map((v) => (
+                              <option key={v.systemKey} value={v.systemKey}>{v.shortName}</option>
+                            ))}
+                            <option value="IGNORE">Ігнорувати</option>
+                          </select>
+                          <button
+                            onClick={() => setNewVarForms((prev) => ({ ...prev, [m.rawHeader]: { shortName: '', dataType: 'STRING' } }))}
+                            className="text-xs px-2 py-1 bg-gray-100 text-gray-700 rounded hover:bg-gray-200"
+                          >
+                            + Новий
+                          </button>
+                          <button
+                            onClick={() => {
+                              setEditingExact((prev) => { const s = new Set(prev); s.delete(m.rawHeader); return s; });
+                              setMapping(m.rawHeader, m.systemKey);
+                            }}
+                            className="text-xs text-gray-400 hover:text-gray-600"
+                          >
+                            Скасувати
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <>

@@ -146,12 +146,14 @@ class ImportServiceImpl implements ImportService {
             "desc".equalsIgnoreCase(sortDir) ? Sort.Direction.DESC : Sort.Direction.ASC,
             ALLOWED_SORT_FIELDS.getOrDefault(sortBy, "reportYear")
         );
+        Specification<MedicalCase> dateSpec = filter.noDate()
+                ? MedicalCaseSpecs.noDate()
+                : Specification.where(MedicalCaseSpecs.byYear(filter.year()))
+                               .and(MedicalCaseSpecs.byMonth(filter.month()));
         Page<MedicalCase> result = medicalCaseRepo.findAll(
-            Specification.where(MedicalCaseSpecs.byYear(filter.year()))
-                .and(MedicalCaseSpecs.byMonth(filter.month()))
-                .and(MedicalCaseSpecs.byDoctorName(filter.doctorName()))
-                .and(MedicalCaseSpecs.byPackageCode(filter.packageCode()))
-                .and(MedicalCaseSpecs.byMainDiagnosis(filter.mainDiagnosis())),
+            dateSpec.and(MedicalCaseSpecs.byDoctorName(filter.doctorName()))
+                    .and(MedicalCaseSpecs.byPackageCode(filter.packageCode()))
+                    .and(MedicalCaseSpecs.byMainDiagnosis(filter.mainDiagnosis())),
             PageRequest.of(page, size, sort)
         );
 
@@ -188,18 +190,39 @@ class ImportServiceImpl implements ImportService {
     @Override
     @Transactional(readOnly = true)
     public ImportStatsDto getCasesStats() {
-        return buildStats(medicalCaseRepo.findDistinctYearMonths(), medicalCaseRepo.count());
+        long withDate = medicalCaseRepo.countByReportYearIsNotNullAndReportMonthIsNotNull();
+        long noDate = medicalCaseRepo.count() - withDate;
+        return buildStats(medicalCaseRepo.findDistinctYearMonths(), withDate, noDate);
     }
 
     @Override
     @Transactional(readOnly = true)
     public ImportStatsDto getAdjustmentsStats() {
-        return buildStats(adjustmentRepo.findDistinctYearMonths(), adjustmentRepo.count());
+        long withDate = adjustmentRepo.countByReportYearIsNotNullAndReportMonthIsNotNull();
+        long noDate = adjustmentRepo.count() - withDate;
+        return buildStats(adjustmentRepo.findDistinctYearMonths(), withDate, noDate);
     }
 
-    private ImportStatsDto buildStats(List<Integer> presentYearMonths, long total) {
+    @Override
+    @Transactional(readOnly = true)
+    public ZvitStatsDto getZvitStats() {
+        long totalWithDate = medicalCaseRepo.countByReportYearIsNotNullAndReportMonthIsNotNull();
+        long covered = medicalCaseRepo.countByReportPayableAmountIsNotNull();
+        List<Integer> allMonths = medicalCaseRepo.findDistinctYearMonths();
+        List<Integer> coveredMonths = medicalCaseRepo.findDistinctYearMonthsWithPayableAmount();
+        String first = coveredMonths.isEmpty() ? null : toYearMonth(coveredMonths.get(0));
+        String last  = coveredMonths.isEmpty() ? null : toYearMonth(coveredMonths.get(coveredMonths.size() - 1));
+        Set<Integer> coveredSet = new HashSet<>(coveredMonths);
+        List<String> uncovered = allMonths.stream()
+                .filter(m -> !coveredSet.contains(m))
+                .map(ImportServiceImpl::toYearMonth)
+                .toList();
+        return new ZvitStatsDto(covered, totalWithDate, first, last, uncovered);
+    }
+
+    private ImportStatsDto buildStats(List<Integer> presentYearMonths, long withDateCount, long noDateCount) {
         if (presentYearMonths.isEmpty()) {
-            return new ImportStatsDto(total, null, null, List.of());
+            return new ImportStatsDto(withDateCount, noDateCount, null, null, List.of());
         }
         String first = toYearMonth(presentYearMonths.get(0));
         String last  = toYearMonth(presentYearMonths.get(presentYearMonths.size() - 1));
@@ -211,7 +234,7 @@ class ImportServiceImpl implements ImportService {
             cur = nextYearMonth(cur);
             if (!present.contains(cur) && cur < end) missing.add(toYearMonth(cur));
         }
-        return new ImportStatsDto(total, first, last, missing);
+        return new ImportStatsDto(withDateCount, noDateCount, first, last, missing);
     }
 
     private static String toYearMonth(int ym) {
@@ -221,6 +244,18 @@ class ImportServiceImpl implements ImportService {
     private static int nextYearMonth(int ym) {
         int year = ym / 100, month = ym % 100;
         return month == 12 ? (year + 1) * 100 + 1 : year * 100 + (month + 1);
+    }
+
+    @Override
+    @Transactional
+    public void deleteCasesWithNoDate() {
+        List<MedicalCase> cases = medicalCaseRepo.findAll(Specification.where(MedicalCaseSpecs.noDate()));
+        if (cases.isEmpty()) return;
+        List<UUID> ids = cases.stream().map(MedicalCase::getId).toList();
+        List<CaseAdjustment> linked = adjustmentRepo.findByMedicalCaseIdIn(ids);
+        linked.forEach(a -> a.setMedicalCase(null));
+        if (!linked.isEmpty()) adjustmentRepo.saveAll(linked);
+        medicalCaseRepo.deleteAll(cases);
     }
 
     @Override
@@ -240,6 +275,40 @@ class ImportServiceImpl implements ImportService {
     @Transactional
     public void deleteAdjustmentsForMonth(int year, int month) {
         adjustmentRepo.deleteByReportYearAndReportMonth(year, month);
+    }
+
+    @Override
+    @Transactional
+    public void deleteCaseById(UUID id) {
+        List<CaseAdjustment> linked = adjustmentRepo.findByMedicalCaseIdIn(List.of(id));
+        linked.forEach(a -> a.setMedicalCase(null));
+        if (!linked.isEmpty()) adjustmentRepo.saveAll(linked);
+        medicalCaseRepo.deleteById(id);
+    }
+
+    @Override
+    @Transactional
+    public MedicalCaseDto updateCase(UUID id, UpdateMedicalCaseRequest req) {
+        MedicalCase mc = medicalCaseRepo.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Випадок не знайдено"));
+        if (req.idEmz() != null && !req.idEmz().isBlank()) mc.setIdEmz(req.idEmz());
+        mc.setReportYear(req.reportYear());
+        mc.setReportMonth(req.reportMonth());
+        mc.setPackageCode(req.packageCode());
+        mc.setServiceCode(req.serviceCode());
+        mc.setTreatmentDuration(req.treatmentDuration());
+        mc.setMainDiagnosis(req.mainDiagnosis());
+        mc.setDoctorName(req.doctorName());
+        mc.setStartDate(req.startDate() != null ? parseDateTime(req.startDate()) : null);
+        mc.setEndDate(req.endDate() != null ? parseDateTime(req.endDate()) : null);
+        mc.setEsoDate(req.esoDate() != null ? parseDateTime(req.esoDate()) : null);
+        mc.setStatInclusion(req.statInclusion());
+        mc.setReportInclusion(req.reportInclusion());
+        mc.setReportPayableAmount(req.reportPayableAmount());
+        MedicalCase saved = medicalCaseRepo.save(mc);
+        List<BigDecimal> adjustments = adjustmentRepo.findByMedicalCaseIdIn(List.of(id))
+                .stream().map(CaseAdjustment::getAmount).toList();
+        return toDto(saved, adjustments);
     }
 
     @Override

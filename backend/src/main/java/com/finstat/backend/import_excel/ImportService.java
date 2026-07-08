@@ -9,6 +9,8 @@ import java.util.UUID;
 
 
 
+
+
 public interface ImportService {
 
     List<TableTypeDto> getTableTypes();
@@ -39,7 +41,15 @@ public interface ImportService {
 
     ImportStatsDto getAdjustmentsStats();
 
+    ZvitStatsDto getZvitStats();
+
+    void deleteCasesWithNoDate();
+
     void deleteCasesForMonth(int year, int month);
 
     void deleteAdjustmentsForMonth(int year, int month);
+
+    void deleteCaseById(UUID id);
+
+    MedicalCaseDto updateCase(UUID id, UpdateMedicalCaseRequest request);
 }

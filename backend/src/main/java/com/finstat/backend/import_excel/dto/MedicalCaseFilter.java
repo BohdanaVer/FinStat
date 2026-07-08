@@ -5,5 +5,6 @@ public record MedicalCaseFilter(
     Integer month,
     String doctorName,
     String packageCode,
-    String mainDiagnosis
+    String mainDiagnosis,
+    boolean noDate
 ) {}

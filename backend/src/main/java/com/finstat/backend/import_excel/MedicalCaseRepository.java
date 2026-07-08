@@ -18,6 +18,13 @@ interface MedicalCaseRepository extends JpaRepository<MedicalCase, UUID>,
 
     List<MedicalCase> findByReportYearAndReportMonth(Integer year, Integer month);
 
+    long countByReportYearIsNotNullAndReportMonthIsNotNull();
+
+    long countByReportPayableAmountIsNotNull();
+
     @Query("SELECT DISTINCT m.reportYear * 100 + m.reportMonth FROM MedicalCase m WHERE m.reportYear IS NOT NULL AND m.reportMonth IS NOT NULL ORDER BY 1")
     List<Integer> findDistinctYearMonths();
+
+    @Query("SELECT DISTINCT m.reportYear * 100 + m.reportMonth FROM MedicalCase m WHERE m.reportYear IS NOT NULL AND m.reportMonth IS NOT NULL AND m.reportPayableAmount IS NOT NULL ORDER BY 1")
+    List<Integer> findDistinctYearMonthsWithPayableAmount();
 }

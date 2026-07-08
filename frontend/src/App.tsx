@@ -5,6 +5,8 @@ import LoginPage from './pages/LoginPage';
 import ImportPage from './pages/ImportPage';
 import HrPage from './pages/HrPage';
 import AdminUsersPage from './pages/AdminUsersPage';
+import CoefficientsPage from './pages/CoefficientsPage';
+import ConstructorPage from './pages/ConstructorPage';
 
 export default function App() {
   return (
@@ -36,6 +38,24 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={['ADMIN']}>
                 <AdminUsersPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/asu/coefficients"
+            element={
+              <ProtectedRoute allowedRoles={['ASU', 'ADMIN']}>
+                <CoefficientsPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/asu/constructor"
+            element={
+              <ProtectedRoute allowedRoles={['ASU', 'ADMIN']}>
+                <ConstructorPage />
               </ProtectedRoute>
             }
           />

@@ -13,18 +13,19 @@ function formatMonth(yyyyMm: string): string {
 
 interface Props {
   loader: () => Promise<{ data: ImportStatsDto }>;
+  refreshKey?: number;
 }
 
-export default function ImportStats({ loader }: Props) {
+export default function ImportStats({ loader, refreshKey }: Props) {
   const [stats, setStats] = useState<ImportStatsDto | null>(null);
 
   useEffect(() => {
     loader()
       .then(({ data }) => setStats(data))
       .catch(() => { /* не критично */ });
-  }, [loader]);
+  }, [loader, refreshKey]);
 
-  if (!stats) return null;
+  if (!stats) return <div className="h-9 bg-gray-100 border border-gray-200 rounded-lg animate-pulse" />;
 
   return (
     <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-gray-500 bg-white border border-gray-200 rounded-lg px-4 py-2.5">
@@ -32,6 +33,13 @@ export default function ImportStats({ loader }: Props) {
         <span className="text-gray-400">Всього записів:</span>{' '}
         <span className="font-medium text-gray-700">{stats.totalCount.toLocaleString('uk-UA')}</span>
       </span>
+
+      {stats.noDateCount > 0 && (
+        <span>
+          <span className="text-gray-400">без місяця:</span>{' '}
+          <span className="font-medium text-amber-600">{stats.noDateCount.toLocaleString('uk-UA')}</span>
+        </span>
+      )}
 
       <span>
         <span className="text-gray-400">Перший місяць:</span>{' '}

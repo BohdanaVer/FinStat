@@ -147,9 +147,35 @@ export const getAdjustments = (year: number, month: number) =>
 
 export interface ImportStatsDto {
   totalCount: number;
+  noDateCount: number;
   firstMonth: string | null;
   lastMonth: string | null;
   missingMonths: string[];
+}
+
+export interface ZvitStatsDto {
+  coveredCount: number;
+  totalWithDateCount: number;
+  firstCoveredMonth: string | null;
+  lastCoveredMonth: string | null;
+  uncoveredMonths: string[];
+}
+
+export interface UpdateMedicalCaseRequest {
+  idEmz?: string;
+  reportYear: number | null;
+  reportMonth: number | null;
+  packageCode: string | null;
+  serviceCode: string | null;
+  treatmentDuration: number | null;
+  mainDiagnosis: string | null;
+  doctorName: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  esoDate: string | null;
+  statInclusion: boolean | null;
+  reportInclusion: boolean | null;
+  reportPayableAmount: number | null;
 }
 
 export const getCasesStats = () =>
@@ -158,15 +184,28 @@ export const getCasesStats = () =>
 export const getAdjustmentsStats = () =>
   api.get<ImportStatsDto>('/import/adjustments/stats');
 
+export const getZvitStats = () =>
+  api.get<ZvitStatsDto>('/import/zvit-stats');
+
+export const deleteCasesWithNoDate = () =>
+  api.delete('/import/cases/no-date');
+
 export const deleteCasesForMonth = (year: number, month: number) =>
   api.delete('/import/cases', { params: { year, month } });
 
 export const deleteAdjustmentsForMonth = (year: number, month: number) =>
   api.delete('/import/adjustments', { params: { year, month } });
 
+export const deleteCaseById = (id: string) =>
+  api.delete(`/import/cases/${id}`);
+
+export const updateCase = (id: string, data: UpdateMedicalCaseRequest) =>
+  api.put<MedicalCaseDto>(`/import/cases/${id}`, data);
+
 export const getMedicalCases = (params: {
-  year: number;
-  month: number;
+  year?: number;
+  month?: number;
+  noDate?: boolean;
   doctorName?: string;
   packageCode?: string;
   mainDiagnosis?: string;

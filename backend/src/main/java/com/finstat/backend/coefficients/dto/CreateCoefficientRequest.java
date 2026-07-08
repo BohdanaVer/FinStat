@@ -8,5 +8,6 @@ public record CreateCoefficientRequest(
         String coeffType,
         String mapKeyLabel,
         String[] mapValueLabels,
-        BigDecimal initialValue
+        BigDecimal initialValue,
+        String initialTextValue
 ) {}

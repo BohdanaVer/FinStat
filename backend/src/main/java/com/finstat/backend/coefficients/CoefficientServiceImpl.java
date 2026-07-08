@@ -19,6 +19,7 @@ class CoefficientServiceImpl implements CoefficientService {
 
     private final CoefficientDefinitionRepository definitionRepo;
     private final CoefficientScalarPeriodRepository scalarPeriodRepo;
+    private final CoefficientTextPeriodRepository textPeriodRepo;
     private final CoefficientMapEntryRepository mapEntryRepo;
     private final CoefficientMapPeriodRepository mapPeriodRepo;
 
@@ -49,6 +50,9 @@ class CoefficientServiceImpl implements CoefficientService {
         if ("SCALAR".equals(req.coeffType()) && req.initialValue() != null) {
             CoefficientScalarPeriod initial = buildScalarPeriod(saved.getId(), "0000-01", null, req.initialValue());
             scalarPeriodRepo.save(initial);
+        }
+        if ("TEXT".equals(req.coeffType()) && req.initialTextValue() != null) {
+            textPeriodRepo.save(buildTextPeriod(saved.getId(), "0000-01", null, req.initialTextValue()));
         }
 
         return toDefinitionDto(saved);
@@ -87,6 +91,7 @@ class CoefficientServiceImpl implements CoefficientService {
     public void hardDelete(UUID id) {
         CoefficientDefinition def = findDefinitionOrThrow(id);
         scalarPeriodRepo.deleteByCoefficientId(id);
+        textPeriodRepo.deleteByCoefficientId(id);
         boolean shared = definitionRepo.existsByEntryGroupIdAndIdNot(def.getEntryGroupId(), id);
         if (!shared) {
             List<CoefficientMapEntry> entries = mapEntryRepo.findByEntryGroupId(def.getEntryGroupId());
@@ -201,6 +206,107 @@ class CoefficientServiceImpl implements CoefficientService {
         period.setValue(req.newValue());
         scalarPeriodRepo.save(period);
         mergeAdjacentScalarPeriods(period.getCoefficientId());
+    }
+
+    // -------------------------------------------------------------------------
+    // Text periods
+    // -------------------------------------------------------------------------
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<TextPeriodDto> getTextPeriods(UUID coeffId) {
+        return textPeriodRepo.findByCoefficientIdOrderByValidFrom(coeffId).stream()
+                .map(p -> new TextPeriodDto(p.getId(), p.getValidFrom(), p.getValidTo(), p.getValue()))
+                .toList();
+    }
+
+    @Override
+    @Transactional
+    public void changeTextValue(UUID coeffId, TextPeriodChangeRequest req) {
+        String newFrom = req.validFrom();
+        String newTo = req.validTo();
+        String newValue = req.value();
+
+        if (newTo == null) {
+            List<CoefficientTextPeriod> toDelete = textPeriodRepo
+                    .findByCoefficientIdAndValidFromGreaterThanEqual(coeffId, newFrom);
+            textPeriodRepo.deleteAll(toDelete);
+            textPeriodRepo.findLeftCrossing(coeffId, newFrom).stream().findFirst()
+                    .ifPresent(p -> {
+                        p.setValidTo(PeriodUtils.prevMonth(newFrom));
+                        textPeriodRepo.save(p);
+                    });
+            textPeriodRepo.save(buildTextPeriod(coeffId, newFrom, null, newValue));
+        } else {
+            Optional<CoefficientTextPeriod> spanning = textPeriodRepo.findLeftCrossing(coeffId, newFrom)
+                    .stream().findFirst()
+                    .filter(p -> p.getValidTo() == null || PeriodUtils.comparePeriods(p.getValidTo(), newTo) > 0);
+
+            spanning.ifPresent(p -> {
+                String oldVal = p.getValue();
+                String oldTo = p.getValidTo();
+                p.setValidTo(PeriodUtils.prevMonth(newFrom));
+                textPeriodRepo.save(p);
+                textPeriodRepo.save(buildTextPeriod(coeffId, PeriodUtils.nextMonth(newTo), oldTo, oldVal));
+            });
+
+            if (spanning.isEmpty()) {
+                textPeriodRepo.findLeftCrossing(coeffId, newFrom).stream().findFirst()
+                        .ifPresent(p -> {
+                            p.setValidTo(PeriodUtils.prevMonth(newFrom));
+                            textPeriodRepo.save(p);
+                        });
+                textPeriodRepo.findRightCrossing(coeffId, newFrom, newTo).stream().findFirst()
+                        .ifPresent(p -> {
+                            p.setValidFrom(PeriodUtils.nextMonth(newTo));
+                            textPeriodRepo.save(p);
+                        });
+            }
+
+            textPeriodRepo.deleteAll(textPeriodRepo.findInsideRange(coeffId, newFrom, newTo));
+            textPeriodRepo.save(buildTextPeriod(coeffId, newFrom, newTo, newValue));
+        }
+        mergeAdjacentTextPeriods(coeffId);
+        validateTextContinuity(coeffId);
+    }
+
+    @Override
+    @Transactional
+    public void editTextPeriodBoundary(UUID periodId, EditPeriodBoundaryRequest req) {
+        CoefficientTextPeriod period = textPeriodRepo.findById(periodId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Text period not found: " + periodId));
+        String newValidFrom = req.newValidFrom();
+        UUID coeffId = period.getCoefficientId();
+
+        List<CoefficientTextPeriod> all = textPeriodRepo.findByCoefficientIdOrderByValidFrom(coeffId);
+        CoefficientTextPeriod prev = null;
+        for (int i = 0; i < all.size(); i++) {
+            if (all.get(i).getId().equals(periodId) && i > 0) {
+                prev = all.get(i - 1);
+                break;
+            }
+        }
+
+        period.setValidFrom(newValidFrom);
+        textPeriodRepo.save(period);
+
+        if (prev != null) {
+            prev.setValidTo(PeriodUtils.prevMonth(newValidFrom));
+            textPeriodRepo.save(prev);
+        }
+
+        mergeAdjacentTextPeriods(coeffId);
+        validateTextContinuity(coeffId);
+    }
+
+    @Override
+    @Transactional
+    public void editTextPeriodValue(UUID periodId, EditTextPeriodValueRequest req) {
+        CoefficientTextPeriod period = textPeriodRepo.findById(periodId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Text period not found: " + periodId));
+        period.setValue(req.newValue());
+        textPeriodRepo.save(period);
+        mergeAdjacentTextPeriods(period.getCoefficientId());
     }
 
     // -------------------------------------------------------------------------
@@ -507,6 +613,25 @@ class CoefficientServiceImpl implements CoefficientService {
 
     @Override
     @Transactional(readOnly = true)
+    public String getTextValue(String packageCode, String internalKey, String targetPeriod) {
+        CoefficientDefinition def = definitionRepo.findByPackageCodeAndInternalKey(packageCode, internalKey)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "Coefficient not found: packageCode=" + packageCode + ", internalKey=" + internalKey));
+
+        if (def.isDeleted() && def.getDeletedFrom() != null
+                && PeriodUtils.comparePeriods(def.getDeletedFrom(), targetPeriod) <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Coefficient '" + internalKey
+                    + "' in package '" + packageCode + "' was deleted from " + def.getDeletedFrom());
+        }
+
+        CoefficientTextPeriod period = textPeriodRepo.findActiveAt(def.getId(), targetPeriod)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "No text period active at " + targetPeriod + " for coefficient: " + internalKey));
+        return period.getValue();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<String> getActiveMapKeys(String packageCode, String internalKey, String targetPeriod) {
         CoefficientDefinition def = definitionRepo.findByPackageCodeAndInternalKey(packageCode, internalKey)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
@@ -585,6 +710,67 @@ class CoefficientServiceImpl implements CoefficientService {
                 throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                         "Scalar continuity violation: gap between periods: "
                         + cur.getValidTo() + " and " + next.getValidFrom() + " for coefficientId=" + coeffId);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Private: text period helpers
+    // -------------------------------------------------------------------------
+
+    private CoefficientTextPeriod buildTextPeriod(UUID coeffId, String validFrom, String validTo, String value) {
+        CoefficientTextPeriod p = new CoefficientTextPeriod();
+        p.setCoefficientId(coeffId);
+        p.setValidFrom(validFrom);
+        p.setValidTo(validTo);
+        p.setValue(value);
+        return p;
+    }
+
+    private void mergeAdjacentTextPeriods(UUID coeffId) {
+        List<CoefficientTextPeriod> all = textPeriodRepo.findByCoefficientIdOrderByValidFrom(coeffId);
+        boolean merged = true;
+        while (merged) {
+            merged = false;
+            all = textPeriodRepo.findByCoefficientIdOrderByValidFrom(coeffId);
+            for (int i = 0; i < all.size() - 1; i++) {
+                CoefficientTextPeriod cur = all.get(i);
+                CoefficientTextPeriod next = all.get(i + 1);
+                if (cur.getValue().equals(next.getValue())
+                        && cur.getValidTo() != null
+                        && PeriodUtils.nextMonth(cur.getValidTo()).equals(next.getValidFrom())) {
+                    cur.setValidTo(next.getValidTo());
+                    textPeriodRepo.save(cur);
+                    textPeriodRepo.delete(next);
+                    merged = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void validateTextContinuity(UUID coeffId) {
+        List<CoefficientTextPeriod> all = textPeriodRepo.findByCoefficientIdOrderByValidFrom(coeffId);
+        if (all.isEmpty()) return;
+
+        if (!"0000-01".equals(all.get(0).getValidFrom())) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Text continuity violation: first period must start at 0000-01 for coefficientId=" + coeffId);
+        }
+        if (all.get(all.size() - 1).getValidTo() != null) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Text continuity violation: last period must be open-ended for coefficientId=" + coeffId);
+        }
+        for (int i = 0; i < all.size() - 1; i++) {
+            CoefficientTextPeriod cur = all.get(i);
+            CoefficientTextPeriod next = all.get(i + 1);
+            if (cur.getValidTo() == null) {
+                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                        "Text continuity violation: non-last period has null validTo at index " + i + " for coefficientId=" + coeffId);
+            }
+            if (!PeriodUtils.nextMonth(cur.getValidTo()).equals(next.getValidFrom())) {
+                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                        "Text continuity violation: gap between " + cur.getValidTo() + " and " + next.getValidFrom() + " for coefficientId=" + coeffId);
             }
         }
     }

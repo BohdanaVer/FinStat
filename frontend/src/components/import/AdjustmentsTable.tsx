@@ -22,6 +22,7 @@ export default function AdjustmentsTable() {
   const [loading, setLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [statsKey, setStatsKey] = useState(0);
   const [adjustments, setAdjustments] = useState<CaseAdjustmentDto[]>([]);
 
   const handleLoad = () => {
@@ -41,14 +42,14 @@ export default function AdjustmentsTable() {
     setDeleting(true);
     setError(null);
     deleteAdjustmentsForMonth(gateYear, gateMonth)
-      .then(() => { setAdjustments([]); setLoaded(false); })
+      .then(() => { setAdjustments([]); setLoaded(false); setStatsKey((k) => k + 1); })
       .catch(() => setError('Не вдалося видалити'))
       .finally(() => setDeleting(false));
   };
 
   return (
     <div className="flex flex-col gap-4">
-      <ImportStats loader={getAdjustmentsStats} />
+      <ImportStats loader={getAdjustmentsStats} refreshKey={statsKey} />
       <div className="flex items-end gap-3 flex-wrap">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-gray-500">Рік</label>
