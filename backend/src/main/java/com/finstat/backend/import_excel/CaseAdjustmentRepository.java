@@ -17,6 +17,12 @@ interface CaseAdjustmentRepository extends JpaRepository<CaseAdjustment, UUID> {
     @EntityGraph(attributePaths = {"medicalCase"})
     List<CaseAdjustment> findByReportYearAndReportMonth(Integer year, Integer month);
 
+    /** Inclusive (year,month) range as a single yyyy*100+mm key comparison. */
+    @EntityGraph(attributePaths = {"medicalCase"})
+    @Query("SELECT a FROM CaseAdjustment a WHERE a.reportYear IS NOT NULL AND a.reportMonth IS NOT NULL "
+         + "AND (a.reportYear * 100 + a.reportMonth) BETWEEN :fromKey AND :toKey ORDER BY a.reportYear, a.reportMonth")
+    List<CaseAdjustment> findByReportPeriodBetween(@Param("fromKey") int fromKey, @Param("toKey") int toKey);
+
     List<CaseAdjustment> findByMedicalCaseIdIn(Collection<UUID> caseIds);
 
     @Query("SELECT DISTINCT a.reportYear * 100 + a.reportMonth FROM CaseAdjustment a WHERE a.reportYear IS NOT NULL AND a.reportMonth IS NOT NULL ORDER BY 1")

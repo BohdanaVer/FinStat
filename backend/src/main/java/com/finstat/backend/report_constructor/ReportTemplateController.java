@@ -124,13 +124,19 @@ class ReportTemplateController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/{id}/calculate-range")
+    ResponseEntity<Void> calculateRange(@PathVariable UUID id, @RequestBody CalculateRangeRequest req) {
+        templateService.calculateRange(id, req);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/{id}/results")
-    ResponseEntity<CalculatedRowPage> getResults(
+    ResponseEntity<List<CalculatedRowDto>> getResults(
             @PathVariable UUID id,
-            @RequestParam int year,
-            @RequestParam int month,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "50") int size) {
-        return ResponseEntity.ok(templateService.getResults(id, year, month, page, size));
+            @RequestParam int yearFrom,
+            @RequestParam int monthFrom,
+            @RequestParam int yearTo,
+            @RequestParam int monthTo) {
+        return ResponseEntity.ok(templateService.getResults(id, yearFrom, monthFrom, yearTo, monthTo));
     }
 }

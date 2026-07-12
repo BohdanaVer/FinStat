@@ -22,4 +22,8 @@ public class DictionaryVariable {
 
     @Column(name = "data_type", nullable = false)
     private String dataType;
+
+    /** 'ADJUSTMENT', 'REPORT', or null = universal (visible in all contexts) */
+    @Column(name = "table_type")
+    private String tableType;
 }

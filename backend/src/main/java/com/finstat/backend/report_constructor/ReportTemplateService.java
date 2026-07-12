@@ -41,5 +41,7 @@ public interface ReportTemplateService {
 
     void calculate(UUID templateId, CalculateRequest req);
 
-    CalculatedRowPage getResults(UUID templateId, int year, int month, int page, int size);
+    void calculateRange(UUID templateId, CalculateRangeRequest req);
+
+    List<CalculatedRowDto> getResults(UUID templateId, int yearFrom, int monthFrom, int yearTo, int monthTo);
 }

@@ -34,4 +34,8 @@ class ReportColumn {
 
     @Column(name = "source_key", length = 100)
     private String sourceKey;
+
+    // true = intermediate helper column: computed and referable by other columns, but not shown in the report output.
+    @Column(name = "hidden", columnDefinition = "boolean not null default false")
+    private boolean hidden = false;
 }

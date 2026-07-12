@@ -3,10 +3,13 @@ import { AuthProvider } from './context/AuthContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import LoginPage from './pages/LoginPage';
 import ImportPage from './pages/ImportPage';
-import HrPage from './pages/HrPage';
+import HrDoctorsPage from './pages/HrDoctorsPage';
+import HrProfessionsPage from './pages/HrProfessionsPage';
+import HrPlanPage from './pages/HrPlanPage';
 import AdminUsersPage from './pages/AdminUsersPage';
 import CoefficientsPage from './pages/CoefficientsPage';
 import ConstructorPage from './pages/ConstructorPage';
+import AggregateReportPage from './pages/AggregateReportPage';
 
 export default function App() {
   return (
@@ -28,7 +31,25 @@ export default function App() {
             path="/hr"
             element={
               <ProtectedRoute allowedRoles={['HR', 'ADMIN']}>
-                <HrPage />
+                <HrDoctorsPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/hr/professions"
+            element={
+              <ProtectedRoute allowedRoles={['HR', 'ADMIN']}>
+                <HrProfessionsPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/hr/plan"
+            element={
+              <ProtectedRoute allowedRoles={['HR', 'ADMIN']}>
+                <HrPlanPage />
               </ProtectedRoute>
             }
           />
@@ -56,6 +77,15 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={['ASU', 'ADMIN']}>
                 <ConstructorPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/asu/aggregate"
+            element={
+              <ProtectedRoute allowedRoles={['ASU', 'ADMIN']}>
+                <AggregateReportPage />
               </ProtectedRoute>
             }
           />

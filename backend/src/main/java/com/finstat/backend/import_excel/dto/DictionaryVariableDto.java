@@ -4,5 +4,6 @@ public record DictionaryVariableDto(
     Integer id,
     String systemKey,
     String shortName,
-    String dataType
+    String dataType,
+    String tableType
 ) {}

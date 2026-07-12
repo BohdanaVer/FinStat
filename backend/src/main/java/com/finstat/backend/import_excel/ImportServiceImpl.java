@@ -44,15 +44,6 @@ class ImportServiceImpl implements ImportService {
         DateTimeFormatter.ofPattern("yyyy-MM-dd")
     );
 
-    private static final Map<String, String> ALLOWED_SORT_FIELDS = Map.of(
-        "reportYear", "reportYear",
-        "reportMonth", "reportMonth",
-        "doctorName", "doctorName",
-        "packageCode", "packageCode",
-        "reportPayableAmount", "reportPayableAmount",
-        "esoDate", "esoDate"
-    );
-
     private final ExcelParserService excelParser;
     private final MappingTriageService triageService;
     private final SplittingService splittingService;
@@ -108,10 +99,11 @@ class ImportServiceImpl implements ImportService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<DictionaryVariableDto> getDictionary() {
-        return dictionaryRepo.findAll().stream()
-            .map(this::toDto)
-            .toList();
+    public List<DictionaryVariableDto> getDictionary(String tableType) {
+        List<DictionaryVariable> vars = (tableType != null && !tableType.isBlank())
+            ? dictionaryRepo.findByTableTypeIsNullOrTableTypeEquals(tableType)
+            : dictionaryRepo.findAll();
+        return vars.stream().map(this::toDto).toList();
     }
 
     @Override
@@ -120,6 +112,7 @@ class ImportServiceImpl implements ImportService {
         var.setSystemKey(generateSystemKey());
         var.setShortName(request.shortName());
         var.setDataType(request.dataType());
+        var.setTableType(request.tableType());
         return toDto(dictionaryRepo.save(var));
     }
 
@@ -141,23 +134,14 @@ class ImportServiceImpl implements ImportService {
 
     @Override
     @Transactional(readOnly = true)
-    public MedicalCasePage getMedicalCases(MedicalCaseFilter filter, int page, int size, String sortBy, String sortDir) {
-        Sort sort = Sort.by(
-            "desc".equalsIgnoreCase(sortDir) ? Sort.Direction.DESC : Sort.Direction.ASC,
-            ALLOWED_SORT_FIELDS.getOrDefault(sortBy, "reportYear")
-        );
-        Specification<MedicalCase> dateSpec = filter.noDate()
+    public List<MedicalCaseDto> getMedicalCases(MedicalCaseFilter filter) {
+        Specification<MedicalCase> spec = filter.noDate()
                 ? MedicalCaseSpecs.noDate()
-                : Specification.where(MedicalCaseSpecs.byYear(filter.year()))
-                               .and(MedicalCaseSpecs.byMonth(filter.month()));
-        Page<MedicalCase> result = medicalCaseRepo.findAll(
-            dateSpec.and(MedicalCaseSpecs.byDoctorName(filter.doctorName()))
-                    .and(MedicalCaseSpecs.byPackageCode(filter.packageCode()))
-                    .and(MedicalCaseSpecs.byMainDiagnosis(filter.mainDiagnosis())),
-            PageRequest.of(page, size, sort)
-        );
+                : MedicalCaseSpecs.byPeriodRange(filter.yearFrom(), filter.monthFrom(), filter.yearTo(), filter.monthTo());
+        Sort sort = Sort.by(Sort.Direction.DESC, "reportYear").and(Sort.by(Sort.Direction.DESC, "reportMonth"));
+        List<MedicalCase> result = medicalCaseRepo.findAll(spec, sort);
 
-        List<UUID> caseIds = result.getContent().stream().map(MedicalCase::getId).toList();
+        List<UUID> caseIds = result.stream().map(MedicalCase::getId).toList();
         Map<UUID, List<BigDecimal>> adjsByCase = adjustmentRepo.findByMedicalCaseIdIn(caseIds).stream()
             .filter(a -> a.getMedicalCaseId() != null)
             .collect(Collectors.groupingBy(
@@ -165,23 +149,21 @@ class ImportServiceImpl implements ImportService {
                 Collectors.mapping(CaseAdjustment::getAmount, Collectors.toList())
             ));
 
-        return new MedicalCasePage(
-            result.getContent().stream().map(c -> toDto(c, adjsByCase.getOrDefault(c.getId(), List.of()))).toList(),
-            result.getTotalElements(), result.getTotalPages(), page, size
-        );
+        return result.stream().map(c -> toDto(c, adjsByCase.getOrDefault(c.getId(), List.of()))).toList();
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<CaseAdjustmentDto> getAdjustments(int year, int month) {
-        return adjustmentRepo.findByReportYearAndReportMonth(year, month).stream()
+    public List<CaseAdjustmentDto> getAdjustments(int yearFrom, int monthFrom, int yearTo, int monthTo) {
+        return adjustmentRepo.findByReportPeriodBetween(yearFrom * 100 + monthFrom, yearTo * 100 + monthTo).stream()
             .map(a -> {
                 String idEmz = a.getIdEmzRef() != null ? a.getIdEmzRef()
                     : (a.getMedicalCase() != null ? a.getMedicalCase().getIdEmz() : null);
                 return new CaseAdjustmentDto(
                     a.getId(), a.getMedicalCaseId(), idEmz,
                     a.getReportYear(), a.getReportMonth(),
-                    a.getAmount(), a.getPackageCode(), a.getServiceCode(), a.getReason()
+                    a.getAmount(), a.getPackageCode(), a.getServiceCode(), a.getReason(),
+                    a.getDynamicData()
                 );
             })
             .toList();
@@ -417,20 +399,20 @@ class ImportServiceImpl implements ImportService {
 
         MedicalCase mc = existingByEmz.getOrDefault(idEmz, new MedicalCase());
         mc.setIdEmz(idEmz);
-        mc.setReportYear(year);
-        mc.setReportMonth(month);
-        mc.setTreatmentDuration(duration);
-        mc.setPackageCode(pkg);
-        mc.setServiceCode(svc);
-        mc.setInterventionsCodes(interventions != null ? interventions : new String[0]);
-        mc.setMainDiagnosis(diagnosis);
-        mc.setStatInclusion(statInclusion);
-        mc.setReportInclusion(reportInclusion);
-        mc.setDoctorName(doctor);
-        mc.setStartDate(start);
-        mc.setEndDate(end);
-        mc.setReportPayableAmount(payable);
-        mc.setEsoDate(esoDate);
+        if (year != null)        mc.setReportYear(year);
+        if (month != null)       mc.setReportMonth(month);
+        if (duration != null)    mc.setTreatmentDuration(duration);
+        if (pkg != null)         mc.setPackageCode(pkg);
+        if (svc != null)         mc.setServiceCode(svc);
+        if (interventions != null) mc.setInterventionsCodes(interventions);
+        if (diagnosis != null)   mc.setMainDiagnosis(diagnosis);
+        if (statInclusion != null)   mc.setStatInclusion(statInclusion);
+        if (reportInclusion != null) mc.setReportInclusion(reportInclusion);
+        if (doctor != null)      mc.setDoctorName(doctor);
+        if (start != null)       mc.setStartDate(start);
+        if (end != null)         mc.setEndDate(end);
+        if (payable != null)     mc.setReportPayableAmount(payable);
+        if (esoDate != null)     mc.setEsoDate(esoDate);
 
         Map<String, Object> merged = new HashMap<>(mc.getDynamicData() != null ? mc.getDynamicData() : Map.of());
         merged.putAll(dynamic);
@@ -556,7 +538,7 @@ class ImportServiceImpl implements ImportService {
     }
 
     private DictionaryVariableDto toDto(DictionaryVariable v) {
-        return new DictionaryVariableDto(v.getId(), v.getSystemKey(), v.getShortName(), v.getDataType());
+        return new DictionaryVariableDto(v.getId(), v.getSystemKey(), v.getShortName(), v.getDataType(), v.getTableType());
     }
 
     private MedicalCaseDto toDto(MedicalCase c, List<BigDecimal> adjustments) {

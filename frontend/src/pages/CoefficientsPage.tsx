@@ -33,6 +33,12 @@ function isActiveAt(validFrom: string, validTo: string | null, month: string): b
   return validFrom <= month && (validTo === null || validTo >= month);
 }
 
+/** Початковий період (0000-01) показуємо як «від початку», а не сирим кодом. */
+const BEGINNING = '0000-01';
+function displayFrom(validFrom: string): string {
+  return validFrom === BEGINNING ? 'від початку' : validFrom;
+}
+
 function typeBadge(t: 'SCALAR' | 'MAP' | 'LIST' | 'TEXT') {
   const cls =
     t === 'SCALAR'
@@ -168,6 +174,7 @@ function CreateModal({ packageCode, onClose, onCreated }: CreateModalProps) {
                 onChange={(e) => setInitialValue(e.target.value)}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
+              <p className="text-xs text-gray-400 mt-1">Діє від початку. Якщо не вказати — 0; змінити можна пізніше.</p>
             </div>
           )}
           {coeffType === 'TEXT' && (
@@ -181,6 +188,7 @@ function CreateModal({ packageCode, onClose, onCreated }: CreateModalProps) {
                 onChange={(e) => setInitialTextValue(e.target.value)}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
+              <p className="text-xs text-gray-400 mt-1">Діє від початку; змінити можна пізніше.</p>
             </div>
           )}
           {error && <p className="text-sm text-red-600">{error}</p>}
@@ -401,7 +409,7 @@ function ScalarPanel({ coeff }: ScalarPanelProps) {
                         {es.error && <span className="text-red-600 text-xs ml-1">{es.error}</span>}
                       </span>
                     ) : (
-                      p.validFrom
+                      displayFrom(p.validFrom)
                     )}
                   </td>
                   <td className="px-2 py-1.5 border border-gray-200 font-mono text-xs text-gray-500">
@@ -703,7 +711,7 @@ function TextPanel({ coeff }: TextPanelProps) {
                           <button onClick={() => commitEdit(p.id)} disabled={es.loading} className="text-green-600 hover:text-green-800 disabled:opacity-50 text-xs">{es.loading ? '...' : '✓'}</button>
                           <button onMouseDown={(e) => e.preventDefault()} onClick={() => cancelEdit(p.id)} className="text-gray-400 hover:text-gray-600 text-xs">✕</button>
                         </span>
-                      ) : p.validFrom}
+                      ) : displayFrom(p.validFrom)}
                     </td>
                     <td className="px-2 py-1.5 border border-gray-200 font-mono text-xs text-gray-500">{p.validTo ?? '—'}</td>
                     <td className="px-2 py-1.5 border border-gray-200">
@@ -1338,7 +1346,7 @@ function MapPanel({ coeff }: MapPanelProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {displayedEntries.map((entry, entryIdx) => {
+                  {displayedEntries.map((entry) => {
                     if (entry.periods.length === 0) {
                       return (
                         <tr key={entry.id} className={`border-t-2 border-t-gray-300 ${entry.isDeleted ? 'opacity-50' : ''}`}>
@@ -1415,7 +1423,7 @@ function MapPanel({ coeff }: MapPanelProps) {
                                 className="border border-gray-300 rounded px-1 py-0.5 w-24 text-xs focus:outline-none focus:ring-1 focus:ring-blue-400"
                               />
                             ) : (
-                              period.validFrom
+                              displayFrom(period.validFrom)
                             )}
                           </td>
                           {/* validTo */}

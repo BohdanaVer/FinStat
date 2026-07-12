@@ -45,8 +45,9 @@ class ImportController {
     }
 
     @GetMapping("/dictionary")
-    ResponseEntity<List<DictionaryVariableDto>> getDictionary() {
-        return ResponseEntity.ok(importService.getDictionary());
+    ResponseEntity<List<DictionaryVariableDto>> getDictionary(
+            @RequestParam(required = false) String tableType) {
+        return ResponseEntity.ok(importService.getDictionary(tableType));
     }
 
     @PostMapping("/dictionary")
@@ -69,9 +70,11 @@ class ImportController {
 
     @GetMapping("/adjustments")
     ResponseEntity<List<CaseAdjustmentDto>> getAdjustments(
-            @RequestParam Integer year,
-            @RequestParam Integer month) {
-        return ResponseEntity.ok(importService.getAdjustments(year, month));
+            @RequestParam Integer yearFrom,
+            @RequestParam Integer monthFrom,
+            @RequestParam Integer yearTo,
+            @RequestParam Integer monthTo) {
+        return ResponseEntity.ok(importService.getAdjustments(yearFrom, monthFrom, yearTo, monthTo));
     }
 
     @GetMapping("/cases/stats")
@@ -125,19 +128,14 @@ class ImportController {
     }
 
     @GetMapping("/cases")
-    ResponseEntity<MedicalCasePage> getMedicalCases(
-            @RequestParam(required = false) Integer year,
-            @RequestParam(required = false) Integer month,
-            @RequestParam(defaultValue = "false") boolean noDate,
-            @RequestParam(defaultValue = "") String doctorName,
-            @RequestParam(defaultValue = "") String packageCode,
-            @RequestParam(defaultValue = "") String mainDiagnosis,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "50") int size,
-            @RequestParam(defaultValue = "reportYear") String sortBy,
-            @RequestParam(defaultValue = "desc") String sortDir) {
+    ResponseEntity<List<MedicalCaseDto>> getMedicalCases(
+            @RequestParam(required = false) Integer yearFrom,
+            @RequestParam(required = false) Integer monthFrom,
+            @RequestParam(required = false) Integer yearTo,
+            @RequestParam(required = false) Integer monthTo,
+            @RequestParam(defaultValue = "false") boolean noDate) {
 
-        MedicalCaseFilter filter = new MedicalCaseFilter(year, month, doctorName, packageCode, mainDiagnosis, noDate);
-        return ResponseEntity.ok(importService.getMedicalCases(filter, page, size, sortBy, sortDir));
+        MedicalCaseFilter filter = new MedicalCaseFilter(yearFrom, monthFrom, yearTo, monthTo, noDate);
+        return ResponseEntity.ok(importService.getMedicalCases(filter));
     }
 }

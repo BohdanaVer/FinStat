@@ -21,7 +21,7 @@ public interface ImportService {
 
     void saveMapping(MultipartFile file, SaveMappingRequest request);
 
-    List<DictionaryVariableDto> getDictionary();
+    List<DictionaryVariableDto> getDictionary(String tableType);
 
     DictionaryVariableDto createDictionaryVariable(CreateDictionaryVariableRequest request);
 
@@ -29,13 +29,13 @@ public interface ImportService {
 
     void deleteMappingRule(UUID id);
 
-    MedicalCasePage getMedicalCases(MedicalCaseFilter filter, int page, int size, String sortBy, String sortDir);
+    List<MedicalCaseDto> getMedicalCases(MedicalCaseFilter filter);
 
     List<MedicalCase> getCasesForPeriod(int year, int month);
 
     Optional<MedicalCase> getCaseById(UUID id);
 
-    List<CaseAdjustmentDto> getAdjustments(int year, int month);
+    List<CaseAdjustmentDto> getAdjustments(int yearFrom, int monthFrom, int yearTo, int monthTo);
 
     ImportStatsDto getCasesStats();
 

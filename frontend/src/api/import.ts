@@ -35,6 +35,7 @@ export interface DictionaryVariableDto {
   systemKey: string;
   shortName: string;
   dataType: string;
+  tableType: string | null;
 }
 
 export interface MappingRuleDto {
@@ -75,14 +76,7 @@ export interface CaseAdjustmentDto {
   packageCode: string | null;
   serviceCode: string | null;
   reason: string | null;
-}
-
-export interface MedicalCasePage {
-  content: MedicalCaseDto[];
-  totalElements: number;
-  totalPages: number;
-  page: number;
-  size: number;
+  dynamicData: Record<string, unknown>;
 }
 
 export interface TableTypeDto {
@@ -130,11 +124,11 @@ export const saveMapping = (file: File, request: SaveMappingRequest) => {
   return api.post<void>('/import/mapping', form);
 };
 
-export const getDictionary = () =>
-  api.get<DictionaryVariableDto[]>('/import/dictionary');
+export const getDictionary = (tableType?: string) =>
+  api.get<DictionaryVariableDto[]>('/import/dictionary', { params: tableType ? { tableType } : undefined });
 
-export const createDictionaryVariable = (shortName: string, dataType: string) =>
-  api.post<DictionaryVariableDto>('/import/dictionary', { shortName, dataType });
+export const createDictionaryVariable = (shortName: string, dataType: string, tableType?: string) =>
+  api.post<DictionaryVariableDto>('/import/dictionary', { shortName, dataType, tableType });
 
 export const getMappingRules = (tableTypeId: number) =>
   api.get<MappingRuleDto[]>('/import/mapping-rules', { params: { tableTypeId } });
@@ -142,8 +136,8 @@ export const getMappingRules = (tableTypeId: number) =>
 export const deleteMappingRule = (id: string) =>
   api.delete(`/import/mapping-rules/${id}`);
 
-export const getAdjustments = (year: number, month: number) =>
-  api.get<CaseAdjustmentDto[]>('/import/adjustments', { params: { year, month } });
+export const getAdjustments = (yearFrom: number, monthFrom: number, yearTo: number, monthTo: number) =>
+  api.get<CaseAdjustmentDto[]>('/import/adjustments', { params: { yearFrom, monthFrom, yearTo, monthTo } });
 
 export interface ImportStatsDto {
   totalCount: number;
@@ -203,14 +197,9 @@ export const updateCase = (id: string, data: UpdateMedicalCaseRequest) =>
   api.put<MedicalCaseDto>(`/import/cases/${id}`, data);
 
 export const getMedicalCases = (params: {
-  year?: number;
-  month?: number;
+  yearFrom?: number;
+  monthFrom?: number;
+  yearTo?: number;
+  monthTo?: number;
   noDate?: boolean;
-  doctorName?: string;
-  packageCode?: string;
-  mainDiagnosis?: string;
-  page?: number;
-  size?: number;
-  sortBy?: string;
-  sortDir?: string;
-}) => api.get<MedicalCasePage>('/import/cases', { params });
+}) => api.get<MedicalCaseDto[]>('/import/cases', { params });

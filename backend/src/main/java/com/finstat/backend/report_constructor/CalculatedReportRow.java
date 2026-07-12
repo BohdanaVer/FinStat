@@ -47,6 +47,11 @@ class CalculatedReportRow {
     @Column(name = "remarks_list", columnDefinition = "text[]")
     private String[] remarksList;
 
+    // false = the row filter excluded this case, so CALCULATED columns/remarks are blank
+    // (the row itself is kept, with its RAW columns populated).
+    @Column(name = "included", columnDefinition = "boolean not null default true")
+    private boolean included = true;
+
     @Column(name = "calculated_at")
     private LocalDateTime calculatedAt;
 }

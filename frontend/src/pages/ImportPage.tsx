@@ -2,7 +2,7 @@ import { useState } from 'react';
 import NavBar from '../components/NavBar';
 import ImportPreviewStep from '../components/import/ImportPreviewStep';
 import ImportMappingStep from '../components/import/ImportMappingStep';
-import MedicalCasesTable, { type TableState } from '../components/import/MedicalCasesTable';
+import MedicalCasesTable from '../components/import/MedicalCasesTable';
 import MappingManagementScreen from '../components/import/MappingManagementScreen';
 import AdjustmentsTable from '../components/import/AdjustmentsTable';
 
@@ -35,7 +35,6 @@ export default function ImportPage() {
   const [tab, setTab] = useState<Tab>(readTab);
   const [step, setStep] = useState<Step>(0);
   const [wizard, setWizard] = useState<WizardState | null>(null);
-  const [tableState, setTableState] = useState<TableState | undefined>(undefined);
   const [sidebarOpen, setSidebarOpen] = useState(
     () => localStorage.getItem('import_sidebar') !== 'closed'
   );
@@ -159,7 +158,7 @@ export default function ImportPage() {
                       Імпортувати ще один файл
                     </button>
                   </div>
-                  <MedicalCasesTable tableState={tableState} onTableStateChange={setTableState} />
+                  <MedicalCasesTable />
                 </div>
               )}
             </div>
@@ -167,7 +166,7 @@ export default function ImportPage() {
 
           {/* Keep mounted to avoid re-fetch on tab switch */}
           <div className={tab === 'cases' ? '' : 'hidden'}>
-            <MedicalCasesTable tableState={tableState} onTableStateChange={setTableState} />
+            <MedicalCasesTable />
           </div>
           <div className={tab === 'adjustments' ? '' : 'hidden'}>
             <AdjustmentsTable />

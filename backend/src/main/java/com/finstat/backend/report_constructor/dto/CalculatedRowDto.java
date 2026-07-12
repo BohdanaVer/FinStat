@@ -5,4 +5,4 @@ import java.util.UUID;
 
 public record CalculatedRowDto(UUID id, UUID medicalCaseId, String idEmz, String doctorName, String packageCode,
                                Map<String, Object> columnValues, Map<String, Object> remarksFlags,
-                               String[] remarksList) {}
+                               String[] remarksList, boolean included) {}

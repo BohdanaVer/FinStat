@@ -1,7 +1,13 @@
-import { useState, useEffect, useCallback, createContext, useContext, useRef, Fragment } from 'react';
-import { createPortal } from 'react-dom';
+import { useState, useEffect, useCallback, useMemo, createContext, useContext } from 'react';
 import NavBar from '../components/NavBar';
 import { ConfirmModal, PromptModal } from '../components/dialogs';
+import FormulaBlockEditor from '../components/formula/FormulaBlockEditor';
+import { normalizeAst, toApiAst, isComplete, type Slot } from '../components/formula/ast';
+import type { ReportColumnOption } from '../components/formula/labels';
+import { coefficientsApi, type CoefficientDefinitionDto } from '../api/coefficients';
+import DataGrid from '../components/datagrid/DataGrid';
+import type { DataGridColumn } from '../components/datagrid/types';
+import { getCached, setCached } from '../utils/tableCache';
 import {
   DndContext,
   closestCenter,
@@ -21,12 +27,13 @@ import { reportConstructorApi } from '../api/reportConstructor';
 import { getDictionary } from '../api/import';
 import { apiErr } from '../utils/apiError';
 import { getPackages, type PackageDto } from '../api/packages';
+import { fieldSource, BOOLEAN_FIELDS } from '../utils/fieldSource';
 import type {
   TemplateDto,
   ColumnDto,
   RemarkDto,
   RemarkConditionDto,
-  CalculatedRowPage,
+  CalculatedRowDto,
   FormulaPeriodDto,
 } from '../api/reportConstructor';
 
@@ -34,24 +41,32 @@ import type {
 
 interface FieldOption { key: string; label: string; source?: string; }
 
-// Which systemKeys belong to which table type (matches REQUIRED_FIELDS_BY_TYPE in import module)
-const _ROZ = new Set(['id_emz','report_year','report_month','package_code','service_code','treatment_duration','interventions_codes','main_diagnosis','stat_inclusion','report_inclusion','doctor_name','start_date','end_date','eso_date']);
-const _ZVIT = new Set(['id_emz','package_code','service_code','doctor_name','report_payable_amount']);
-const _PER = new Set(['id_emz_ref','report_year','report_month','amount','package_code','service_code','reason']);
-
-function varSource(key: string): string {
-  const r = _ROZ.has(key), z = _ZVIT.has(key), p = _PER.has(key);
-  return [r && 'роз.', z && 'звіт', p && 'перер.'].filter(Boolean).join('/');
-}
-
-// Extra SpEL-only vars that are not in DictionaryVariable
-const SPEL_EXTRA: FieldOption[] = [
-  { key: 'target_period', label: 'Розрахунковий місяць', source: 'сист.' },
-  { key: 'pkg',           label: 'Код пакету (короткий)', source: 'сист.' },
-];
-
 const FieldsCtx = createContext<FieldOption[]>([]);
 const PackagesCtx = createContext<PackageDto[]>([]);
+
+// Column options for the block editor, derived from the dictionary fields.
+// `source` (розшифровка / звіт / перерахунок) is shown in the insert menu, not in the block itself.
+function useColumnOptions() {
+  const fields = useContext(FieldsCtx);
+  return useMemo(() => fields.map(f => ({ key: f.key, label: f.label, source: f.source, boolean: BOOLEAN_FIELDS.has(f.key) })), [fields]);
+}
+
+// Coefficients of the selected package — the block editor's coefficient palette.
+function usePackageCoefficients(packageCode: string) {
+  const [coeffs, setCoeffs] = useState<CoefficientDefinitionDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    if (!packageCode) { setCoeffs([]); return; }
+    let cancelled = false;
+    setLoading(true);
+    coefficientsApi.getByPackage(packageCode)
+      .then(data => { if (!cancelled) setCoeffs(data); })
+      .catch(() => { if (!cancelled) setCoeffs([]); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [packageCode]);
+  return { coeffs, loading };
+}
 
 const COLUMN_TYPE_LABELS: Record<'RAW_DECODING' | 'RAW_REPORT' | 'CALCULATED', string> = {
   RAW_DECODING: 'Дані розшифровки',
@@ -126,87 +141,6 @@ function SourceKeyField({ value, onChange }: SourceKeyFieldProps) {
   );
 }
 
-// ─── VarPicker ────────────────────────────────────────────────────────────────
-
-function VarPicker({ onInsert }: { onInsert: (text: string) => void }) {
-  const fields = useContext(FieldsCtx);
-  const vars = [
-    ...fields.map(f => ({ variable: f.key, label: f.label, source: f.source })),
-    ...SPEL_EXTRA.map(f => ({ variable: f.key, label: f.label, source: f.source })),
-  ];
-  const [open, setOpen] = useState(false);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const dropRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<React.CSSProperties>({});
-
-  const DROP_H = 224; // max-h-56
-
-  const handleToggle = () => {
-    if (!open && btnRef.current) {
-      const r = btnRef.current.getBoundingClientRect();
-      const rightOffset = window.innerWidth - r.right;
-      const spaceBelow = window.innerHeight - r.bottom;
-      if (spaceBelow < DROP_H && r.top >= DROP_H) {
-        // not enough space below — open upward
-        setPos({ bottom: window.innerHeight - r.top + 4, right: rightOffset });
-      } else {
-        setPos({ top: r.bottom + 4, right: rightOffset });
-      }
-    }
-    setOpen(o => !o);
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (
-        !btnRef.current?.contains(e.target as Node) &&
-        !dropRef.current?.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [open]);
-
-  return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        onClick={handleToggle}
-        className="text-xs px-2 py-1 border border-indigo-200 text-indigo-600 rounded hover:bg-indigo-50 whitespace-nowrap"
-      >
-        + змінна
-      </button>
-      {open && createPortal(
-        <div
-          ref={dropRef}
-          className="bg-white border border-gray-200 rounded-lg shadow-lg min-w-56 max-h-56 overflow-y-auto"
-          style={{ position: 'fixed', ...pos, zIndex: 9999 }}
-        >
-          {vars.map(v => (
-            <button
-              key={v.variable}
-              type="button"
-              onClick={() => { onInsert('#' + v.variable); setOpen(false); }}
-              className="w-full text-left px-3 py-1.5 hover:bg-indigo-50 flex items-center gap-2"
-            >
-              <span className="font-mono text-xs text-indigo-700 shrink-0">#{v.variable}</span>
-              <span className="text-xs text-gray-500 truncate flex-1">{v.label}</span>
-              {v.source && (
-                <span className="text-xs text-gray-400 shrink-0">({v.source})</span>
-              )}
-            </button>
-          ))}
-        </div>,
-        document.body
-      )}
-    </>
-  );
-}
-
 // ─── drag-handle sortable column row ─────────────────────────────────────────
 
 interface SortableColumnRowProps {
@@ -244,6 +178,12 @@ function SortableColumnRow({ col, onEdit, onDelete, onFormula }: SortableColumnR
       </button>
 
       <span className="flex-1 font-medium text-gray-800 truncate">{col.displayName}</span>
+
+      {col.hidden && (
+        <span className="text-xs px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-600 border border-cyan-200 shrink-0" title="Проміжна: не виводиться у звіт">
+          проміжна
+        </span>
+      )}
 
       <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 shrink-0">
         {COLUMN_TYPE_LABELS[col.columnType] ?? col.columnType}
@@ -283,13 +223,14 @@ function SortableColumnRow({ col, onEdit, onDelete, onFormula }: SortableColumnR
 
 interface AddColumnModalProps {
   onClose: () => void;
-  onSave: (displayName: string, columnType: ColumnDto['columnType'], sourceKey: string) => Promise<void>;
+  onSave: (displayName: string, columnType: ColumnDto['columnType'], sourceKey: string, hidden: boolean) => Promise<void>;
 }
 
 function AddColumnModal({ onClose, onSave }: AddColumnModalProps) {
   const [displayName, setDisplayName] = useState('');
   const [columnType, setColumnType] = useState<ColumnDto['columnType']>('RAW_DECODING');
   const [sourceKey, setSourceKey] = useState('');
+  const [hidden, setHidden] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
@@ -298,7 +239,7 @@ function AddColumnModal({ onClose, onSave }: AddColumnModalProps) {
     setSaving(true);
     setErr('');
     try {
-      await onSave(displayName.trim(), columnType, sourceKey.trim());
+      await onSave(displayName.trim(), columnType, sourceKey.trim(), columnType === 'CALCULATED' && hidden);
       onClose();
     } catch {
       setErr('Помилка збереження');
@@ -344,6 +285,13 @@ function AddColumnModal({ onClose, onSave }: AddColumnModalProps) {
           </div>
         )}
 
+        {columnType === 'CALCULATED' && (
+          <label className="flex items-center gap-2 text-sm text-gray-600 cursor-pointer">
+            <input type="checkbox" checked={hidden} onChange={e => setHidden(e.target.checked)} className="rounded" />
+            Проміжна (не виводити у звіт, лише для обрахунків інших колонок)
+          </label>
+        )}
+
         <div className="flex justify-end gap-2 pt-1">
           <button
             onClick={onClose}
@@ -369,13 +317,14 @@ function AddColumnModal({ onClose, onSave }: AddColumnModalProps) {
 
 interface EditColumnFormProps {
   col: ColumnDto;
-  onSave: (displayName: string, sourceKey: string) => Promise<void>;
+  onSave: (displayName: string, sourceKey: string, hidden: boolean) => Promise<void>;
   onCancel: () => void;
 }
 
 function EditColumnForm({ col, onSave, onCancel }: EditColumnFormProps) {
   const [displayName, setDisplayName] = useState(col.displayName);
   const [sourceKey, setSourceKey] = useState(col.sourceKey ?? '');
+  const [hidden, setHidden] = useState(col.hidden);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
@@ -384,7 +333,7 @@ function EditColumnForm({ col, onSave, onCancel }: EditColumnFormProps) {
     setSaving(true);
     setErr('');
     try {
-      await onSave(displayName.trim(), sourceKey.trim());
+      await onSave(displayName.trim(), sourceKey.trim(), hidden);
       onCancel();
     } catch {
       setErr('Помилка збереження');
@@ -408,6 +357,12 @@ function EditColumnForm({ col, onSave, onCancel }: EditColumnFormProps) {
             <SourceKeyField value={sourceKey} onChange={setSourceKey} />
           </div>
         )}
+        {col.columnType === 'CALCULATED' && (
+          <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer whitespace-nowrap" title="Не виводити у звіт; лише для обрахунків інших колонок">
+            <input type="checkbox" checked={hidden} onChange={e => setHidden(e.target.checked)} className="rounded" />
+            проміжна
+          </label>
+        )}
         <button
           onClick={handleSubmit}
           disabled={saving}
@@ -427,123 +382,32 @@ function EditColumnForm({ col, onSave, onCancel }: EditColumnFormProps) {
   );
 }
 
-// ─── Formula Help ─────────────────────────────────────────────────────────────
-
-function FormulaHelp() {
-  const fields = useContext(FieldsCtx);
-  const allVars = [...fields, ...SPEL_EXTRA];
-
-  const operators: [string, string][] = [
-    ['+  −  *  /', 'Арифметика'],
-    ['a > b  a >= b  a < b  a <= b', 'Порівняння'],
-    ['a == b  a != b', 'Рівність / нерівність'],
-    ['a && b  a || b  !a', 'Логічне І / АБО / НЕ'],
-    ['умова ? якщо : інакше', 'Тернарний оператор'],
-    ["'текст'", 'Рядкова константа (одинарні лапки)'],
-    ['null', 'Відсутнє значення'],
-  ];
-
-  const fns: [string, string][] = [
-    ["scalarCoef(#pkg, 'ключ', #target_period)", 'числовий коефіцієнт → BigDecimal'],
-    ["mapCoef(#pkg, 'таблиця', 'поле', #service_code, #target_period)", 'табличне значення по ключу → BigDecimal'],
-    ["mapKeys(#pkg, 'таблиця', #target_period)", 'список активних ключів → List<String>'],
-    ["isInList(#pkg, 'список', #service_code, #target_period)", 'чи є ключ у LIST-коефіцієнті → boolean'],
-    ["coalesce(значення, запасне)", 'перше ненульове (для nullable mapCoef/scalarCoef)'],
-    ["startsWithAny(#main_diagnosis, #coeffFns.mapKeys(...))", 'чи починається рядок з будь-якого префікса'],
-    ["arrayLength(#interventions_codes)", 'довжина масиву'],
-    ["arrayContains(#interventions_codes, 'A67010')", 'чи містить масив значення'],
-    ["contains(#main_diagnosis, 'Z')", 'пошук підрядка в тексті'],
-  ];
-
-  return (
-    <div className="text-xs bg-gray-50 border border-gray-200 rounded-lg p-3 flex flex-col gap-3 mt-1">
-      <div>
-        <p className="font-semibold text-gray-600 mb-1.5">Оператори SpEL</p>
-        <div className="grid gap-x-3 gap-y-0.5" style={{ gridTemplateColumns: 'auto 1fr' }}>
-          {operators.map(([op, desc]) => (
-            <Fragment key={op}>
-              <span className="font-mono text-indigo-700 whitespace-nowrap">{op}</span>
-              <span className="text-gray-500">{desc}</span>
-            </Fragment>
-          ))}
-        </div>
-      </div>
-
-      <div>
-        <p className="font-semibold text-gray-600 mb-1.5">Функції #coeffFns</p>
-        <div className="grid gap-x-3 gap-y-0.5" style={{ gridTemplateColumns: 'auto 1fr' }}>
-          {fns.map(([sig, desc]) => (
-            <Fragment key={sig}>
-              <span className="font-mono text-indigo-700 whitespace-nowrap">{sig}</span>
-              <span className="text-gray-500">{desc}</span>
-            </Fragment>
-          ))}
-        </div>
-      </div>
-
-      <div>
-        <p className="font-semibold text-gray-600 mb-1.5">Доступні змінні</p>
-        <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-          {allVars.map(v => (
-            <span key={v.key} className="font-mono text-indigo-700 whitespace-nowrap">
-              #{v.key}
-              {v.source && <span className="text-gray-400 font-sans"> ({v.source})</span>}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <div>
-        <p className="font-semibold text-gray-600 mb-1.5">Приклади</p>
-        <div className="flex flex-col gap-2">
-          <div>
-            <p className="text-gray-400 mb-0.5">t2 — пакет 3/4 (штраф за короткий стаціонар + амб. стан)</p>
-            <code className="font-mono text-indigo-700 bg-indigo-50 px-2 py-1 rounded block break-all leading-relaxed">
-              {"#coeffFns.scalarCoef(#pkg,'base_rate',#target_period) * (#coeffFns.mapCoef(#pkg,'adsg','weight_coef',#service_code,#target_period) + #coeffFns.coalesce(#coeffFns.mapCoef(#pkg,'adsg','pediatric_coef',#service_code,#target_period),0)) * #coeffFns.scalarCoef(#pkg,'budget_balance',#target_period) * #coeffFns.scalarCoef(#pkg,'pediatric_readiness',#target_period) * (#coeffFns.scalarCoef(#pkg,'percent_no_gb',#target_period) + (1 - #coeffFns.scalarCoef(#pkg,'percent_no_gb',#target_period)) * (#treatment_duration < #coeffFns.scalarCoef(#pkg,'min_duration',#target_period) ? #coeffFns.scalarCoef(#pkg,'short_stay_coef',#target_period) : 1) * (#coeffFns.startsWithAny(#main_diagnosis,#coeffFns.mapKeys(#pkg,'ambulatory_list',#target_period)) ? #coeffFns.scalarCoef(#pkg,'ambulatory_coef',#target_period) : 1))"}
-            </code>
-          </div>
-          <div>
-            <p className="text-gray-400 mb-0.5">пакет 25 (штраф за госпіталізацію менше 14 днів)</p>
-            <code className="font-mono text-indigo-700 bg-indigo-50 px-2 py-1 rounded block break-all leading-relaxed">
-              {"#treatment_duration >= 14 ? #coeffFns.scalarCoef(#pkg,'base_rate',#target_period) * #coeffFns.scalarCoef(#pkg,'coef_stat',#target_period) : #coeffFns.scalarCoef(#pkg,'base_rate',#target_period) * (#coeffFns.scalarCoef(#pkg,'coef_stat',#target_period) - #coeffFns.scalarCoef(#pkg,'coef_down',#target_period) * (14 - #treatment_duration))"}
-            </code>
-          </div>
-          <div>
-            <p className="text-gray-400 mb-0.5">пакет 8 / 53</p>
-            <code className="font-mono text-indigo-700 bg-indigo-50 px-2 py-1 rounded block break-all leading-relaxed">
-              {"#coeffFns.scalarCoef(#pkg,'base_rate',#target_period) * (#coeffFns.mapCoef(#pkg,'service_coefs','coefficient',#service_code,#target_period) + #coeffFns.coalesce(#coeffFns.scalarCoef(#pkg,'surcharge',#target_period),0))"}
-            </code>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ─── Formula Period Row ───────────────────────────────────────────────────────
 
 interface FormulaPeriodRowProps {
   period: Partial<FormulaPeriodDto> & { _key: string };
   templateId: string;
   columnId: string;
+  reportColumns: ReportColumnOption[];
   onSaved: () => void;
   onCancel?: () => void;
 }
 
-function FormulaPeriodRow({ period, templateId, columnId, onSaved, onCancel }: FormulaPeriodRowProps) {
+function FormulaPeriodRow({ period, templateId, columnId, reportColumns, onSaved, onCancel }: FormulaPeriodRowProps) {
   const packages = useContext(PackagesCtx);
+  const columns = useColumnOptions();
   const [packageCode, setPackageCode] = useState(period.packageCode ?? '');
   const [validFrom, setValidFrom] = useState(period.validFrom ?? '');
   const [validTo, setValidTo] = useState(period.validTo ?? '');
-  const [formulaExpression, setFormulaExpression] = useState(period.formulaExpression ?? '');
+  const [ast, setAst] = useState<Slot>(() => normalizeAst(period.formulaAst));
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
-  const [helpOpen, setHelpOpen] = useState(false);
+  const { coeffs, loading } = usePackageCoefficients(packageCode);
 
   const handleSave = async () => {
     if (!packageCode.trim()) { setErr('Оберіть пакет'); return; }
     if (!validFrom.trim()) { setErr('Вкажіть місяць початку дії (РРРР-ММ)'); return; }
-    if (!formulaExpression.trim()) { setErr('Введіть вираз формули'); return; }
+    if (!isComplete(ast)) { setErr('Заповніть усі частини формули'); return; }
     setSaving(true);
     setErr('');
     try {
@@ -551,8 +415,7 @@ function FormulaPeriodRow({ period, templateId, columnId, onSaved, onCancel }: F
         packageCode: packageCode.trim(),
         validFrom: validFrom.trim(),
         validTo: validTo.trim() || undefined,
-        formulaExpression: formulaExpression.trim(),
-        formulaAst: { raw: formulaExpression.trim() },
+        formulaAst: toApiAst(ast),
       });
       onSaved();
     } catch (e) {
@@ -600,25 +463,15 @@ function FormulaPeriodRow({ period, templateId, columnId, onSaved, onCancel }: F
           />
         </div>
       </div>
-      <div className="flex items-center gap-2 mb-1">
-        <span className="text-xs text-gray-400 flex-1">SpEL вираз</span>
-        <button
-          type="button"
-          onClick={() => setHelpOpen(o => !o)}
-          className={`text-xs px-1.5 py-0.5 border rounded hover:bg-gray-50 ${helpOpen ? 'border-gray-400 text-gray-600' : 'border-gray-200 text-gray-400'}`}
-          title="Довідка по формулах"
-        >
-          ?
-        </button>
-        <VarPicker onInsert={v => setFormulaExpression(prev => prev ? prev + ' ' + v : v)} />
-      </div>
-      <textarea
-        className="border border-gray-300 rounded-md px-2 py-1 text-xs font-mono w-full h-16 resize-none focus:outline-none focus:ring-1 focus:ring-blue-400"
-        value={formulaExpression}
-        onChange={e => setFormulaExpression(e.target.value)}
-        placeholder="напр: #coeffFns.scalarCoef(#pkg, 'base_rate', #target_period)"
+      <FormulaBlockEditor
+        mode="numeric"
+        value={ast}
+        onChange={setAst}
+        columns={columns}
+        coefficients={coeffs}
+        reportColumns={reportColumns}
+        coeffsLoading={loading}
       />
-      {helpOpen && <FormulaHelp />}
       <div className="flex justify-end gap-2">
         {onCancel && (
           <button
@@ -646,11 +499,12 @@ function FormulaPeriodRow({ period, templateId, columnId, onSaved, onCancel }: F
 interface FormulaPanelProps {
   col: ColumnDto;
   templateId: string;
+  reportColumns: ReportColumnOption[];
   onClose: () => void;
   onRefreshColumns: () => void;
 }
 
-function FormulaPanel({ col, templateId, onClose, onRefreshColumns }: FormulaPanelProps) {
+function FormulaPanel({ col, templateId, reportColumns, onClose, onRefreshColumns }: FormulaPanelProps) {
   const packages = useContext(PackagesCtx);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [addingNew, setAddingNew] = useState(false);
@@ -763,6 +617,7 @@ function FormulaPanel({ col, templateId, onClose, onRefreshColumns }: FormulaPan
               period={{ ...p, _key: p.id }}
               templateId={templateId}
               columnId={col.id}
+              reportColumns={reportColumns}
               onSaved={handleSaved}
               onCancel={() => setEditingId(null)}
             />
@@ -796,6 +651,7 @@ function FormulaPanel({ col, templateId, onClose, onRefreshColumns }: FormulaPan
           period={{ _key: 'new', packageCode: filterPkg, validFrom: '', validTo: null, formulaExpression: '', formulaAst: {} }}
           templateId={templateId}
           columnId={col.id}
+          reportColumns={reportColumns}
           onSaved={handleSaved}
           onCancel={() => setAddingNew(false)}
         />
@@ -861,20 +717,23 @@ function ColumnsTab({ templateId, columns, loading, onRefresh }: ColumnsTabProps
   const handleAddColumn = async (
     displayName: string,
     columnType: ColumnDto['columnType'],
-    sourceKey: string
+    sourceKey: string,
+    hidden: boolean
   ) => {
     await reportConstructorApi.addColumn(templateId, {
       displayName,
       columnType,
       sourceKey: sourceKey || undefined,
+      hidden,
     });
     onRefresh();
   };
 
-  const handleEditSave = async (col: ColumnDto, displayName: string, sourceKey: string) => {
+  const handleEditSave = async (col: ColumnDto, displayName: string, sourceKey: string, hidden: boolean) => {
     await reportConstructorApi.updateColumn(templateId, col.id, {
       displayName,
       sourceKey: sourceKey || undefined,
+      hidden,
     });
     onRefresh();
   };
@@ -940,7 +799,7 @@ function ColumnsTab({ templateId, columns, loading, onRefresh }: ColumnsTabProps
                   {editingId === col.id ? (
                     <EditColumnForm
                       col={col}
-                      onSave={(dn, sk) => handleEditSave(col, dn, sk)}
+                      onSave={(dn, sk, hd) => handleEditSave(col, dn, sk, hd)}
                       onCancel={() => setEditingId(null)}
                     />
                   ) : (
@@ -956,6 +815,9 @@ function ColumnsTab({ templateId, columns, loading, onRefresh }: ColumnsTabProps
                       key={formulaCol.id}
                       col={formulaCol}
                       templateId={templateId}
+                      reportColumns={localCols
+                        .filter(c => c.columnType === 'CALCULATED' && c.id !== formulaCol.id)
+                        .map(c => ({ id: c.id, displayName: c.displayName }))}
                       onClose={() => setFormulaColId(null)}
                       onRefreshColumns={onRefresh}
                     />
@@ -994,29 +856,27 @@ interface RemarkConditionRowProps {
 
 function RemarkConditionRow({ condition, templateId, remarkId, onSaved }: RemarkConditionRowProps) {
   const packages = useContext(PackagesCtx);
+  const columns = useColumnOptions();
   const [packageCode, setPackageCode] = useState(condition.packageCode ?? '');
-  const [conditionExpression, setConditionExpression] = useState(
-    condition.conditionExpression ?? ''
-  );
+  const [ast, setAst] = useState<Slot>(() => normalizeAst(condition.conditionAst ?? undefined));
   const [neverAppears, setNeverAppears] = useState(condition.neverAppears ?? false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  const { coeffs, loading } = usePackageCoefficients(packageCode);
 
   const handleSave = async () => {
     if (!packageCode.trim()) { setErr('Оберіть пакет'); return; }
+    if (!neverAppears && !isComplete(ast)) { setErr('Заповніть умову або оберіть «ніколи»'); return; }
     setSaving(true);
     setErr('');
     try {
       await reportConstructorApi.saveRemarkCondition(templateId, remarkId, packageCode.trim(), {
         neverAppears,
-        conditionExpression: conditionExpression.trim() || undefined,
-        conditionAst: conditionExpression.trim()
-          ? { raw: conditionExpression.trim() }
-          : undefined,
+        conditionAst: neverAppears ? undefined : toApiAst(ast),
       });
       onSaved();
-    } catch {
-      setErr('Помилка збереження умови');
+    } catch (e) {
+      setErr(apiErr(e));
     } finally {
       setSaving(false);
     }
@@ -1025,7 +885,7 @@ function RemarkConditionRow({ condition, templateId, remarkId, onSaved }: Remark
   return (
     <div className="flex flex-col gap-2 pl-4 py-2 border-l-2 border-gray-200">
       {err && <ErrorBanner msg={err} />}
-      <div className="flex gap-2 items-start flex-wrap">
+      <div className="flex gap-2 items-center flex-wrap">
         <select
           className="border border-gray-300 rounded-md px-2 py-1 text-xs w-44 focus:outline-none focus:ring-1 focus:ring-blue-400"
           value={packageCode}
@@ -1036,17 +896,6 @@ function RemarkConditionRow({ condition, templateId, remarkId, onSaved }: Remark
             <option key={p.id} value={p.code}>{p.name ?? p.code}</option>
           ))}
         </select>
-        <div className="flex flex-col gap-1 flex-1 min-w-48">
-          <div className="flex justify-end">
-            <VarPicker onInsert={v => setConditionExpression(prev => prev ? prev + ' ' + v : v)} />
-          </div>
-          <textarea
-            className="border border-gray-300 rounded-md px-2 py-1 text-xs font-mono w-full h-12 resize-none focus:outline-none focus:ring-1 focus:ring-blue-400"
-            value={conditionExpression}
-            onChange={e => setConditionExpression(e.target.value)}
-            placeholder="умова (SpEL), напр: #pkg == '3'"
-          />
-        </div>
         <label className="flex items-center gap-1 text-xs text-gray-600 cursor-pointer">
           <input
             type="checkbox"
@@ -1054,8 +903,9 @@ function RemarkConditionRow({ condition, templateId, remarkId, onSaved }: Remark
             onChange={e => setNeverAppears(e.target.checked)}
             className="rounded"
           />
-          ніколи
+          ніколи не з'являється
         </label>
+        <div className="flex-1" />
         <button
           onClick={handleSave}
           disabled={saving}
@@ -1065,6 +915,16 @@ function RemarkConditionRow({ condition, templateId, remarkId, onSaved }: Remark
           зберегти
         </button>
       </div>
+      {!neverAppears && (
+        <FormulaBlockEditor
+          mode="boolean"
+          value={ast}
+          onChange={setAst}
+          columns={columns}
+          coefficients={coeffs}
+          coeffsLoading={loading}
+        />
+      )}
     </div>
   );
 }
@@ -1257,45 +1117,115 @@ interface ResultsTabProps {
   remarks: RemarkDto[];
 }
 
+interface ResultsRangeGate { yearFrom: number; monthFrom: number; yearTo: number; monthTo: number; }
+const RESULTS_LARGE_RANGE_MONTHS = 6;
+
+function monthSpan(g: ResultsRangeGate): number {
+  return (g.yearTo - g.yearFrom) * 12 + (g.monthTo - g.monthFrom) + 1;
+}
+
 function ResultsTab({ templateId, columns, remarks }: ResultsTabProps) {
   const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth() + 1);
+  const gateCacheKey = `constructor-results:${templateId}:gate`;
+  const [gate, setGate] = useState<ResultsRangeGate>(() => getCached<ResultsRangeGate>(gateCacheKey) ?? {
+    yearFrom: now.getFullYear(), monthFrom: now.getMonth() + 1, yearTo: now.getFullYear(), monthTo: now.getMonth() + 1,
+  });
   const [calculating, setCalculating] = useState(false);
-  const [page, setPage] = useState<CalculatedRowPage | null>(null);
-  const [currentPage, setCurrentPage] = useState(0);
+  const [rows, setRows] = useState<CalculatedRowDto[] | null>(null);
   const [loadingResults, setLoadingResults] = useState(false);
   const [err, setErr] = useState('');
 
-  const fetchResults = useCallback(
-    async (pg: number) => {
-      setLoadingResults(true);
-      setErr('');
-      try {
-        const data = await reportConstructorApi.getResults(templateId, year, month, pg, 50);
-        setPage(data);
-        setCurrentPage(pg);
-      } catch (e) {
-        setErr(apiErr(e));
-      } finally {
-        setLoadingResults(false);
-      }
-    },
-    [templateId, year, month]
-  );
+  // Intermediate (hidden) columns are computed but not shown in the report output.
+  const visibleColumns = columns.filter(c => !c.hidden);
+  const resultsDataCacheKey = (g: ResultsRangeGate) =>
+    `constructor-results:${templateId}:data:${g.yearFrom}-${g.monthFrom}_${g.yearTo}-${g.monthTo}`;
+
+  // Show cached results instantly on mount — leaving and returning to this tab doesn't refetch.
+  useEffect(() => {
+    const cached = getCached<CalculatedRowDto[]>(resultsDataCacheKey(gate));
+    if (cached) setRows(cached);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const fetchResults = useCallback(async (g: ResultsRangeGate) => {
+    setLoadingResults(true);
+    setErr('');
+    try {
+      const data = await reportConstructorApi.getResults(templateId, g.yearFrom, g.monthFrom, g.yearTo, g.monthTo);
+      setRows(data);
+      setCached(resultsDataCacheKey(g), data);
+    } catch (e) {
+      setErr(apiErr(e));
+    } finally {
+      setLoadingResults(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [templateId]);
 
   const handleCalculate = async () => {
     setCalculating(true);
     setErr('');
+    setCached(gateCacheKey, gate);
     try {
-      await reportConstructorApi.calculate(templateId, year, month);
-      await fetchResults(0);
+      await reportConstructorApi.calculateRange(templateId, gate.yearFrom, gate.monthFrom, gate.yearTo, gate.monthTo);
+      await fetchResults(gate);
     } catch (e) {
       setErr(apiErr(e));
     } finally {
       setCalculating(false);
     }
   };
+
+  const handleRefresh = async () => {
+    setCached(gateCacheKey, gate);
+    await fetchResults(gate);
+  };
+
+  const dataColumns = useMemo<DataGridColumn<CalculatedRowDto>[]>(() => [
+    {
+      id: '_idEmz', header: 'ID ЕМЗ', width: 150,
+      accessor: (r) => r.idEmz,
+      render: (r) => (
+        <span className="flex items-center gap-1.5">
+          <span>{r.idEmz}</span>
+          {!r.included && (
+            <span
+              className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-200 text-gray-500 whitespace-nowrap"
+              title="Рядок не пройшов рядковий фільтр — розрахункові колонки не заповнювались"
+            >
+              поза розрахунком
+            </span>
+          )}
+        </span>
+      ),
+    },
+    { id: '_doctorName', header: 'Лікар', accessor: (r) => r.doctorName, width: 160 },
+    { id: '_packageCode', header: 'Пакет', accessor: (r) => r.packageCode, width: 90 },
+    ...visibleColumns.map((c): DataGridColumn<CalculatedRowDto> => ({
+      id: c.id,
+      header: c.displayName,
+      accessor: (r) => {
+        const v = r.columnValues[c.id];
+        if (v === null || v === undefined) return null;
+        return typeof v === 'object' ? JSON.stringify(v) : (v as string | number | boolean);
+      },
+    })),
+    ...remarks.map((rm): DataGridColumn<CalculatedRowDto> => ({
+      id: `_remark_${rm.id}`,
+      header: rm.name,
+      type: 'boolean' as const,
+      accessor: (r) => !!r.remarksFlags[rm.id],
+      exportAccessor: (r) => r.remarksFlags[rm.id] ? 'так' : 'ні',
+      render: (r) => (
+        <span
+          className={`inline-block w-2 h-2 rounded-full ${r.remarksFlags[rm.id] ? 'bg-amber-400' : 'bg-gray-200'}`}
+          title={r.remarksFlags[rm.id] ? 'так' : 'ні'}
+        />
+      ),
+    })),
+  ], [visibleColumns, remarks]);
+
+  const span = monthSpan(gate);
 
   return (
     <div className="flex flex-col gap-4">
@@ -1304,23 +1234,45 @@ function ResultsTab({ templateId, columns, remarks }: ResultsTabProps) {
       {/* Controls */}
       <div className="flex items-end gap-3 flex-wrap">
         <div className="flex flex-col gap-1">
-          <label className="text-xs text-gray-500">Рік</label>
+          <label className="text-xs text-gray-500">Від (рік)</label>
           <input
             type="number"
             className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-24 focus:outline-none focus:ring-1 focus:ring-blue-400"
-            value={year}
-            onChange={e => setYear(Number(e.target.value))}
+            value={gate.yearFrom}
+            onChange={e => setGate(g => ({ ...g, yearFrom: Number(e.target.value) }))}
             min={2000}
             max={2100}
           />
         </div>
         <div className="flex flex-col gap-1">
-          <label className="text-xs text-gray-500">Місяць</label>
+          <label className="text-xs text-gray-500">Від (місяць)</label>
           <input
             type="number"
             className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-20 focus:outline-none focus:ring-1 focus:ring-blue-400"
-            value={month}
-            onChange={e => setMonth(Number(e.target.value))}
+            value={gate.monthFrom}
+            onChange={e => setGate(g => ({ ...g, monthFrom: Number(e.target.value) }))}
+            min={1}
+            max={12}
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-gray-500">До (рік)</label>
+          <input
+            type="number"
+            className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-24 focus:outline-none focus:ring-1 focus:ring-blue-400"
+            value={gate.yearTo}
+            onChange={e => setGate(g => ({ ...g, yearTo: Number(e.target.value) }))}
+            min={2000}
+            max={2100}
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-gray-500">До (місяць)</label>
+          <input
+            type="number"
+            className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-20 focus:outline-none focus:ring-1 focus:ring-blue-400"
+            value={gate.monthTo}
+            onChange={e => setGate(g => ({ ...g, monthTo: Number(e.target.value) }))}
             min={1}
             max={12}
           />
@@ -1333,14 +1285,17 @@ function ResultsTab({ templateId, columns, remarks }: ResultsTabProps) {
           {calculating && <Spinner />}
           Розрахувати
         </button>
-        {page && !calculating && (
+        {rows && !calculating && (
           <button
-            onClick={() => fetchResults(0)}
+            onClick={handleRefresh}
             disabled={loadingResults}
             className="text-sm px-4 py-2 border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50 disabled:opacity-50"
           >
             Оновити
           </button>
+        )}
+        {span > RESULTS_LARGE_RANGE_MONTHS && (
+          <span className="text-xs text-amber-600">⚠ Великий діапазон ({span} міс.) — розрахунок і завантаження можуть зайняти час</span>
         )}
       </div>
 
@@ -1352,99 +1307,89 @@ function ResultsTab({ templateId, columns, remarks }: ResultsTabProps) {
         </div>
       )}
 
-      {/* Results Table */}
-      {page && !calculating && (
-        <>
-          <div className="overflow-auto border border-gray-200 rounded-xl">
-            <table className="min-w-full text-xs">
-              <thead className="bg-gray-50 border-b border-gray-200">
-                <tr>
-                  <th className="px-3 py-2 text-left text-gray-500 font-medium whitespace-nowrap">
-                    ID ЕМЗ
-                  </th>
-                  <th className="px-3 py-2 text-left text-gray-500 font-medium whitespace-nowrap">
-                    Лікар
-                  </th>
-                  <th className="px-3 py-2 text-left text-gray-500 font-medium whitespace-nowrap">
-                    Пакет
-                  </th>
-                  {columns.map(col => (
-                    <th
-                      key={col.id}
-                      className="px-3 py-2 text-left text-gray-500 font-medium whitespace-nowrap"
-                    >
-                      {col.displayName}
-                    </th>
-                  ))}
-                  {remarks.map(r => (
-                    <th
-                      key={r.id}
-                      className="px-3 py-2 text-left text-gray-500 font-medium whitespace-nowrap"
-                    >
-                      {r.name}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {page.content.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={3 + columns.length + remarks.length}
-                      className="px-3 py-6 text-center text-gray-400"
-                    >
-                      Немає результатів
-                    </td>
-                  </tr>
-                ) : (
-                  page.content.map(row => (
-                    <tr key={row.id} className="hover:bg-gray-50">
-                      <td className="px-3 py-2 text-gray-700 font-mono">{row.idEmz}</td>
-                      <td className="px-3 py-2 text-gray-700">{row.doctorName}</td>
-                      <td className="px-3 py-2 text-gray-500 font-mono">{row.packageCode}</td>
-                      {columns.map(col => (
-                        <td key={col.id} className="px-3 py-2 text-gray-700">
-                          {String(row.columnValues[col.id] ?? '')}
-                        </td>
-                      ))}
-                      {remarks.map(r => (
-                        <td key={r.id} className="px-3 py-2">
-                          {row.remarksFlags[r.id] ? (
-                            <span className="inline-block w-2 h-2 rounded-full bg-amber-400" title="так" />
-                          ) : (
-                            <span className="inline-block w-2 h-2 rounded-full bg-gray-200" title="ні" />
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+      {!rows && !calculating && !loadingResults && (
+        <p className="text-sm text-gray-400 text-center py-10">Оберіть період і натисніть «Розрахувати»</p>
+      )}
 
-          {/* Pagination */}
-          <div className="flex items-center gap-3 text-sm text-gray-600">
+      {rows && !calculating && !loadingResults && (
+        <DataGrid
+          rows={rows}
+          columns={dataColumns}
+          getRowId={(r) => r.id}
+          cacheKey={`constructor-results:${templateId}:${gate.yearFrom}-${gate.monthFrom}_${gate.yearTo}-${gate.monthTo}`}
+          exportFileName={`результати_${gate.yearFrom}_${String(gate.monthFrom).padStart(2, '0')}.xlsx`}
+          emptyMessage="Немає результатів"
+          rowClassName={(r) => r.included ? '' : 'bg-gray-100 opacity-60'}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── Row Filter Section ───────────────────────────────────────────────────────
+
+interface RowFilterSectionProps {
+  template: TemplateDto;
+  onSaved: (updated: TemplateDto) => void;
+}
+
+// The row filter is global (no package), so the block editor gets no coefficients —
+// only data columns, operators and literals. A boolean result decides if a row is included.
+function RowFilterSection({ template, onSaved }: RowFilterSectionProps) {
+  const columns = useColumnOptions();
+  const [expanded, setExpanded] = useState(false);
+  const [ast, setAst] = useState<Slot>(() => normalizeAst(template.rowFilterAst));
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    setAst(normalizeAst(template.rowFilterAst));
+    setExpanded(false);
+  }, [template.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleSave = async () => {
+    setSaving(true);
+    setErr('');
+    try {
+      const updated = await reportConstructorApi.update(template.id, { rowFilterAst: toApiAst(ast) });
+      onSaved(updated);
+    } catch (e) {
+      setErr(apiErr(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="border border-gray-200 rounded-xl overflow-hidden">
+      <button
+        onClick={() => setExpanded(e => !e)}
+        className="w-full flex items-center gap-2 px-4 py-3 bg-gray-50 text-sm text-gray-700 hover:bg-gray-100 text-left"
+      >
+        <span className="text-gray-400">{expanded ? '▼' : '▶'}</span>
+        Рядковий фільтр
+        {template.rowFilterExpr && (
+          <span className="text-xs text-emerald-600">✓ налаштовано</span>
+        )}
+      </button>
+      {expanded && (
+        <div className="flex flex-col gap-2 p-4 border-t border-gray-100">
+          {err && <ErrorBanner msg={err} />}
+          <p className="text-xs text-gray-400">
+            Рядок потрапляє у звіт, лише якщо умова виконується. Порожня умова — всі рядки.
+          </p>
+          <FormulaBlockEditor mode="boolean" value={ast} onChange={setAst} columns={columns} coefficients={[]} />
+          <div className="flex justify-end">
             <button
-              onClick={() => fetchResults(currentPage - 1)}
-              disabled={currentPage === 0 || loadingResults}
-              className="px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40"
+              onClick={handleSave}
+              disabled={saving}
+              className="text-sm px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
             >
-              ←
-            </button>
-            <span>
-              Сторінка {currentPage + 1} з {page.totalPages}, всього{' '}
-              {page.totalElements} записів
-            </span>
-            <button
-              onClick={() => fetchResults(currentPage + 1)}
-              disabled={currentPage >= page.totalPages - 1 || loadingResults}
-              className="px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40"
-            >
-              →
+              {saving && <Spinner />}
+              Зберегти
             </button>
           </div>
-        </>
+        </div>
       )}
     </div>
   );
@@ -1459,7 +1404,7 @@ export default function ConstructorPage() {
   const [fieldOptions, setFieldOptions] = useState<FieldOption[]>([]);
   useEffect(() => {
     getDictionary()
-      .then(({ data }) => setFieldOptions(data.map(d => ({ key: d.systemKey, label: d.shortName, source: varSource(d.systemKey) || undefined }))))
+      .then(({ data }) => setFieldOptions(data.map(d => ({ key: d.systemKey, label: d.shortName, source: fieldSource(d.systemKey) || undefined }))))
       .catch(() => {/* non-critical, fallback to empty */});
   }, []);
 
@@ -1491,19 +1436,12 @@ export default function ConstructorPage() {
   });
   const switchTab = (t: MainTab) => { setTab(t); localStorage.setItem('constructor_tab', t); };
 
-  const [toolbarOpen, setToolbarOpen] = useState(() => localStorage.getItem('constructor_toolbar') !== 'closed');
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('constructor_sidebar') !== 'closed');
   const toggleSidebar = () => {
     const next = !sidebarOpen;
     setSidebarOpen(next);
     localStorage.setItem('constructor_sidebar', next ? 'open' : 'closed');
   };
-
-  // Row filter
-  const [filterExpanded, setFilterExpanded] = useState(false);
-  const [filterExpr, setFilterExpr] = useState('');
-  const [filterSaving, setFilterSaving] = useState(false);
-  const [filterErr, setFilterErr] = useState('');
 
   // Template-level actions
   const [templateErr, setTemplateErr] = useState('');
@@ -1562,12 +1500,8 @@ export default function ConstructorPage() {
     if (!selectedId) { setColumns([]); setRemarks([]); return; }
     loadColumns(selectedId);
     loadRemarks(selectedId);
-    // sync row filter textarea
-    const t = templates.find(t => t.id === selectedId);
-    setFilterExpr(t?.rowFilterExpr ?? '');
-    setFilterExpanded(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId]); // loadColumns/loadRemarks are stable (no deps); templates sync is one-shot on select
+  }, [selectedId]); // loadColumns/loadRemarks are stable (no deps)
 
   // ── template CRUD ───────────────────────────────────────────────────────────
 
@@ -1616,22 +1550,8 @@ export default function ConstructorPage() {
     }
   };
 
-  const handleSaveFilter = async () => {
-    if (!selected) return;
-    setFilterSaving(true);
-    setFilterErr('');
-    try {
-      const updated = await reportConstructorApi.update(selected.id, {
-        rowFilterExpr: filterExpr,
-        rowFilterAst: filterExpr.trim() ? { raw: filterExpr.trim() } : undefined,
-      });
-      setTemplates(prev => prev.map(t => (t.id === updated.id ? updated : t)));
-    } catch {
-      setFilterErr('Помилка збереження фільтра');
-    } finally {
-      setFilterSaving(false);
-    }
-  };
+  const handleFilterSaved = (updated: TemplateDto) =>
+    setTemplates(prev => prev.map(t => (t.id === updated.id ? updated : t)));
 
   // ── render ──────────────────────────────────────────────────────────────────
 
@@ -1740,44 +1660,7 @@ export default function ConstructorPage() {
               {templateErr && <ErrorBanner msg={templateErr} />}
 
               {/* Row filter */}
-              <div className="border border-gray-200 rounded-xl overflow-hidden">
-                  <button
-                    onClick={() => setFilterExpanded(e => !e)}
-                    className="w-full flex items-center gap-2 px-4 py-3 bg-gray-50 text-sm text-gray-700 hover:bg-gray-100 text-left"
-                  >
-                    <span className="text-gray-400">{filterExpanded ? '▼' : '▶'}</span>
-                    Рядковий фільтр
-                    {selected.rowFilterExpr && (
-                      <span className="text-xs text-indigo-500 font-mono truncate max-w-xs">
-                        {selected.rowFilterExpr}
-                      </span>
-                    )}
-                  </button>
-                  {filterExpanded && (
-                    <div className="flex flex-col gap-2 p-4 border-t border-gray-100">
-                      {filterErr && <ErrorBanner msg={filterErr} />}
-                      <div className="flex justify-end">
-                        <VarPicker onInsert={v => setFilterExpr(prev => prev ? prev + ' ' + v : v)} />
-                      </div>
-                      <textarea
-                        className="border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono w-full h-20 resize-none focus:outline-none focus:ring-1 focus:ring-blue-400"
-                        value={filterExpr}
-                        onChange={e => setFilterExpr(e.target.value)}
-                        placeholder="SpEL вираз, напр: #stat_inclusion == true"
-                      />
-                      <div className="flex justify-end">
-                        <button
-                          onClick={handleSaveFilter}
-                          disabled={filterSaving}
-                          className="text-sm px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5"
-                        >
-                          {filterSaving && <Spinner />}
-                          Зберегти
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+              <RowFilterSection template={selected} onSaved={handleFilterSaved} />
 
               {/* Tabs */}
               <div className="border-b border-gray-200 flex gap-1">

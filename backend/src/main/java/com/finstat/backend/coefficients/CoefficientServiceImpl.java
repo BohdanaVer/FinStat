@@ -47,12 +47,16 @@ class CoefficientServiceImpl implements CoefficientService {
         // id, internalKey, entryGroupId are set by @PrePersist
         CoefficientDefinition saved = definitionRepo.save(def);
 
-        if ("SCALAR".equals(req.coeffType()) && req.initialValue() != null) {
-            CoefficientScalarPeriod initial = buildScalarPeriod(saved.getId(), "0000-01", null, req.initialValue());
-            scalarPeriodRepo.save(initial);
+        // Завжди створюємо початковий період "від початку" (0000-01), щоб користувачу
+        // не доводилося додавати перший період вручну і вписувати 0000-01.
+        // Значення за замовчуванням: 0 для числового, порожнє для текстового.
+        if ("SCALAR".equals(req.coeffType())) {
+            BigDecimal initial = req.initialValue() != null ? req.initialValue() : BigDecimal.ZERO;
+            scalarPeriodRepo.save(buildScalarPeriod(saved.getId(), "0000-01", null, initial));
         }
-        if ("TEXT".equals(req.coeffType()) && req.initialTextValue() != null) {
-            textPeriodRepo.save(buildTextPeriod(saved.getId(), "0000-01", null, req.initialTextValue()));
+        if ("TEXT".equals(req.coeffType())) {
+            String initial = req.initialTextValue() != null ? req.initialTextValue() : "";
+            textPeriodRepo.save(buildTextPeriod(saved.getId(), "0000-01", null, initial));
         }
 
         return toDefinitionDto(saved);

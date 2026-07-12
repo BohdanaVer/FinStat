@@ -1,14 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  useReactTable,
-  getCoreRowModel,
-  flexRender,
-  type ColumnDef,
-  type VisibilityState,
-  type SortingState,
-} from '@tanstack/react-table';
-import * as XLSX from 'xlsx';
+import DataGrid from '../datagrid/DataGrid';
+import type { DataGridColumn } from '../datagrid/types';
 import {
   getMedicalCases,
   getDictionary,
@@ -19,9 +12,9 @@ import {
   updateCase,
   type MedicalCaseDto,
   type DictionaryVariableDto,
-  type MedicalCasePage,
   type UpdateMedicalCaseRequest,
 } from '../../api/import';
+import { getCached, setCached } from '../../utils/tableCache';
 import ImportStats from './ImportStats';
 import ZvitStats from './ZvitStats';
 
@@ -34,15 +27,39 @@ const UA_MONTHS_GEN = [
   'липня','серпня','вересня','жовтня','листопада','грудня',
 ];
 
-const SORTABLE_COLS = new Set([
-  'reportYear', 'reportMonth', 'doctorName', 'packageCode', 'reportPayableAmount', 'esoDate',
-]);
-
 const CURRENT_YEAR = new Date().getFullYear();
 const YEAR_OPTIONS = Array.from({ length: 6 }, (_, i) => CURRENT_YEAR - i);
+const LARGE_RANGE_MONTHS = 6;
+
+interface RangeGate { yearFrom: number; monthFrom: number; yearTo: number; monthTo: number; }
+
+const GATE_CACHE_KEY = 'medical-cases:gate';
+
+function monthSpan(g: RangeGate): number {
+  return (g.yearTo - g.yearFrom) * 12 + (g.monthTo - g.monthFrom) + 1;
+}
+
+function monthsInRange(g: RangeGate): { year: number; month: number }[] {
+  const result: { year: number; month: number }[] = [];
+  let y = g.yearFrom, m = g.monthFrom;
+  while (y < g.yearTo || (y === g.yearTo && m <= g.monthTo)) {
+    result.push({ year: y, month: m });
+    m++;
+    if (m > 12) { m = 1; y++; }
+  }
+  return result;
+}
+
+function dataCacheKey(noDateMode: boolean, gate: RangeGate): string {
+  return noDateMode ? 'medical-cases:data:no-date' : `medical-cases:data:${gate.yearFrom}-${gate.monthFrom}_${gate.yearTo}-${gate.monthTo}`;
+}
 
 function toDateInput(s: string | null): string {
   return s ? s.substring(0, 10) : '';
+}
+
+function fmtDate(s: string | null): string {
+  return s ? new Date(s).toLocaleDateString('uk-UA') : '';
 }
 
 function caseToForm(c: MedicalCaseDto): UpdateMedicalCaseRequest {
@@ -66,64 +83,34 @@ function caseToForm(c: MedicalCaseDto): UpdateMedicalCaseRequest {
 
 interface CtxMenu { x: number; y: number; row: MedicalCaseDto; }
 
-export interface TableState {
-  year: number;
-  month: number;
-  doctorName: string;
-  packageCode: string;
-  mainDiagnosis: string;
-  page: number;
-  sortBy: string;
-  sortDir: 'asc' | 'desc';
-}
-
-interface Props {
-  tableState?: TableState;
-  onTableStateChange?: (s: TableState) => void;
-}
-
-export default function MedicalCasesTable({ tableState, onTableStateChange }: Props) {
-  const [gateYear, setGateYear] = useState<number>(tableState?.year ?? CURRENT_YEAR);
-  const [gateMonth, setGateMonth] = useState<number>(tableState?.month ?? new Date().getMonth() + 1);
+export default function MedicalCasesTable() {
+  const [gate, setGate] = useState<RangeGate>(() => {
+    const cached = getCached<RangeGate>(GATE_CACHE_KEY);
+    const now = new Date();
+    return cached ?? { yearFrom: now.getFullYear(), monthFrom: now.getMonth() + 1, yearTo: now.getFullYear(), monthTo: now.getMonth() + 1 };
+  });
   const [noDateMode, setNoDateMode] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
-  const [pageMeta, setPageMeta] = useState<Omit<MedicalCasePage, 'content'> | null>(null);
   const [cases, setCases] = useState<MedicalCaseDto[]>([]);
   const [dictionary, setDictionary] = useState<DictionaryVariableDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  const [filters, setFilters] = useState({
-    doctorName: tableState?.doctorName ?? '',
-    packageCode: tableState?.packageCode ?? '',
-    mainDiagnosis: tableState?.mainDiagnosis ?? '',
-  });
-  const [page, setPage] = useState(tableState?.page ?? 0);
-  const [sorting, setSorting] = useState<SortingState>(
-    tableState ? [{ id: tableState.sortBy, desc: tableState.sortDir === 'desc' }] : [{ id: 'reportYear', desc: true }]
+  const [hiddenCols, setHiddenCols] = useState<Set<string>>(
+    () => new Set(['id', 'idEmz', 'packageCode', 'serviceCode', 'interventionsCodes', 'startDate', 'endDate'])
   );
+
   const [statsKey, setStatsKey] = useState(0);
   const bumpStats = () => setStatsKey((k) => k + 1);
 
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({
-    id: false, idEmz: false, packageCode: false, serviceCode: false,
-    interventionsCodes: false, startDate: false, endDate: false,
-  });
-
-  // Context menu
   const [ctxMenu, setCtxMenu] = useState<CtxMenu | null>(null);
-  const ctxRef = useRef<HTMLDivElement | null>(null);
 
-  // Edit modal
   const [editRow, setEditRow] = useState<MedicalCaseDto | null>(null);
   const [editForm, setEditForm] = useState<UpdateMedicalCaseRequest | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
-
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     getDictionary()
@@ -131,71 +118,46 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
       .catch(() => console.error('Не вдалося завантажити словник показників'));
   }, []);
 
+  // Show cached data instantly on mount (survives leaving/returning to the page); an explicit
+  // "Завантажити" click is still required after a real page reload or when nothing is cached yet.
+  useEffect(() => {
+    const cached = getCached<MedicalCaseDto[]>(dataCacheKey(noDateMode, gate));
+    if (cached) { setCases(cached); setLoaded(true); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     if (!ctxMenu) return;
-    const close = (e: MouseEvent) => {
-      if (ctxRef.current && !ctxRef.current.contains(e.target as Node)) setCtxMenu(null);
-    };
+    const close = () => setCtxMenu(null);
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
   }, [ctxMenu]);
 
-  const fetchData = useCallback((
-    year: number, month: number, noDate: boolean,
-    f: typeof filters, pg: number, sort: SortingState
-  ) => {
+  const fetchData = useCallback((g: RangeGate, noDate: boolean) => {
     setLoading(true);
-    const sortCol = sort[0] ?? { id: 'reportYear', desc: true };
-    getMedicalCases({
-      ...(noDate ? { noDate: true } : { year, month }),
-      doctorName: f.doctorName || undefined,
-      packageCode: f.packageCode || undefined,
-      mainDiagnosis: f.mainDiagnosis || undefined,
-      page: pg,
-      size: 50,
-      sortBy: sortCol.id,
-      sortDir: sortCol.desc ? 'desc' : 'asc',
-    }).then(({ data }) => {
-      setCases(data.content);
-      setPageMeta({ totalElements: data.totalElements, totalPages: data.totalPages, page: data.page, size: data.size });
-    }).catch(() => {})
+    getMedicalCases(noDate
+      ? { noDate: true }
+      : { yearFrom: g.yearFrom, monthFrom: g.monthFrom, yearTo: g.yearTo, monthTo: g.monthTo }
+    ).then(({ data }) => {
+      setCases(data);
+      setCached(dataCacheKey(noDate, g), data);
+      setLoaded(true);
+    }).catch(() => setDeleteError('Не вдалося завантажити дані'))
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => {
-    if (!loaded) return;
-    fetchData(gateYear, gateMonth, noDateMode, filters, page, sorting);
-  }, [loaded, gateYear, gateMonth, noDateMode, page, sorting]);
-
-  const handleFilterChange = (key: keyof typeof filters, value: string) => {
-    const next = { ...filters, [key]: value };
-    setFilters(next);
-    setPage(0);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      if (loaded) fetchData(gateYear, gateMonth, noDateMode, next, 0, sorting);
-    }, 300);
-  };
-
   const handleLoad = () => {
-    setPage(0);
-    setLoaded(true);
-    fetchData(gateYear, gateMonth, noDateMode, filters, 0, sorting);
-    onTableStateChange?.({
-      year: gateYear, month: gateMonth,
-      doctorName: filters.doctorName, packageCode: filters.packageCode, mainDiagnosis: filters.mainDiagnosis,
-      page: 0,
-      sortBy: sorting[0]?.id ?? 'reportYear',
-      sortDir: sorting[0]?.desc ? 'desc' : 'asc',
-    });
+    setCached(GATE_CACHE_KEY, gate);
+    fetchData(gate, noDateMode);
   };
 
   const handleDeleteMonth = () => {
-    if (!window.confirm(`Видалити всі епізоди за ${UA_MONTHS_GEN[gateMonth - 1]} ${gateYear}? Перерахунки залишаться, але втратять прив'язку.`)) return;
+    if (!window.confirm(`Видалити всі епізоди за ${UA_MONTHS_GEN[gate.monthFrom - 1]} ${gate.yearFrom}${monthSpan(gate) > 1 ? ` — ${UA_MONTHS_GEN[gate.monthTo - 1]} ${gate.yearTo}` : ''}? Перерахунки залишаться, але втратять прив'язку.`)) return;
     setDeleting(true);
     setDeleteError(null);
-    deleteCasesForMonth(gateYear, gateMonth)
-      .then(() => { setCases([]); setPageMeta(null); setLoaded(false); bumpStats(); })
+    // Delete-by-month endpoint is still per-month for safety; loop across the selected range.
+    Promise.all(monthsInRange(gate).map(({ year, month }) => deleteCasesForMonth(year, month)))
+      .then(() => { setCases([]); setLoaded(false); bumpStats(); })
       .catch(() => setDeleteError('Не вдалося видалити'))
       .finally(() => setDeleting(false));
   };
@@ -205,7 +167,7 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
     setDeleting(true);
     setDeleteError(null);
     deleteCasesWithNoDate()
-      .then(() => { setCases([]); setPageMeta(null); setLoaded(false); bumpStats(); })
+      .then(() => { setCases([]); setLoaded(false); bumpStats(); })
       .catch(() => setDeleteError('Не вдалося видалити'))
       .finally(() => setDeleting(false));
   };
@@ -214,12 +176,10 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
     setCtxMenu(null);
     if (!window.confirm(`Видалити епізод ${row.idEmz}?`)) return;
     const prev = cases;
-    setCases((cs) => cs.filter((c) => c.id !== row.id));
+    const next = cases.filter((c) => c.id !== row.id);
+    setCases(next);
     deleteCaseById(row.id)
-      .then(() => {
-        if (pageMeta) setPageMeta({ ...pageMeta, totalElements: pageMeta.totalElements - 1 });
-        bumpStats();
-      })
+      .then(() => { setCached(dataCacheKey(noDateMode, gate), next); bumpStats(); })
       .catch(() => { setCases(prev); setDeleteError('Не вдалося видалити рядок'); });
   };
 
@@ -236,23 +196,14 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
     setEditError(null);
     updateCase(editRow.id, editForm)
       .then(({ data }) => {
-        setCases((cs) => cs.map((c) => c.id === data.id ? data : c));
+        const next = cases.map((c) => c.id === data.id ? data : c);
+        setCases(next);
+        setCached(dataCacheKey(noDateMode, gate), next);
         setEditRow(null);
         setEditForm(null);
       })
       .catch(() => setEditError('Не вдалося зберегти зміни'))
       .finally(() => setEditSaving(false));
-  };
-
-  const handleSortToggle = (colId: string) => {
-    if (!SORTABLE_COLS.has(colId)) return;
-    setSorting((prev) => {
-      const cur = prev[0];
-      const next: SortingState = cur?.id === colId ? [{ id: colId, desc: !cur.desc }] : [{ id: colId, desc: true }];
-      setPage(0);
-      if (loaded) fetchData(gateYear, gateMonth, noDateMode, filters, 0, next);
-      return next;
-    });
   };
 
   const keyToShortName = useMemo(() => {
@@ -267,60 +218,58 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
     return Array.from(keys);
   }, [cases]);
 
-  const columns = useMemo<ColumnDef<MedicalCaseDto>[]>(() => {
-    const core: ColumnDef<MedicalCaseDto>[] = [
-      { id: 'id', accessorKey: 'id', header: 'ID' },
-      { id: 'idEmz', accessorKey: 'idEmz', header: 'ID ЕМЗ' },
-      { id: 'reportYear', accessorKey: 'reportYear', header: 'Рік' },
-      { id: 'reportMonth', accessorKey: 'reportMonth', header: 'Місяць' },
-      { id: 'packageCode', accessorKey: 'packageCode', header: 'Пакет (код)' },
-      { id: 'serviceCode', accessorKey: 'serviceCode', header: 'Послуга (код)' },
-      { id: 'treatmentDuration', accessorKey: 'treatmentDuration', header: 'Тривалість лікування' },
-      { id: 'interventionsCodes', accessorFn: (r) => r.interventionsCodes?.join(', ') ?? '', header: 'Втручання' },
-      { id: 'mainDiagnosis', accessorKey: 'mainDiagnosis', header: 'Діагноз' },
-      { id: 'statInclusion', accessorFn: (r) => r.statInclusion === null ? '' : r.statInclusion ? 'Так' : 'Ні', header: 'У статистиці' },
-      { id: 'reportInclusion', accessorFn: (r) => r.reportInclusion === null ? '' : r.reportInclusion ? 'Так' : 'Ні', header: 'У звіті' },
-      { id: 'doctorName', accessorKey: 'doctorName', header: 'Лікар' },
-      { id: 'reportPayableAmount', accessorKey: 'reportPayableAmount', header: 'Сума до сплати' },
-      { id: 'startDate', accessorFn: (r) => r.startDate ? new Date(r.startDate).toLocaleDateString('uk-UA') : '', header: 'Дата початку' },
-      { id: 'endDate', accessorFn: (r) => r.endDate ? new Date(r.endDate).toLocaleDateString('uk-UA') : '', header: 'Дата закінчення' },
-      { id: 'esoDate', accessorFn: (r) => r.esoDate ? new Date(r.esoDate).toLocaleDateString('uk-UA') : '', header: 'Внесено до ЕСОЗ' },
-      { id: 'adjustmentAmounts', accessorFn: (r) => r.adjustmentAmounts.length > 0 ? r.adjustmentAmounts.map((a) => a.toFixed(2)).join('; ') : '', header: 'Перерахунки' },
+  const allColumns = useMemo<DataGridColumn<MedicalCaseDto>[]>(() => {
+    const core: DataGridColumn<MedicalCaseDto>[] = [
+      { id: 'idEmz', header: 'ID ЕМЗ', accessor: (r) => r.idEmz, width: 110 },
+      { id: 'reportYear', header: 'Рік', accessor: (r) => r.reportYear, type: 'number', width: 80 },
+      { id: 'reportMonth', header: 'Місяць', accessor: (r) => r.reportMonth, type: 'number', width: 80 },
+      { id: 'packageCode', header: 'Пакет (код)', accessor: (r) => r.packageCode, width: 100 },
+      { id: 'serviceCode', header: 'Послуга (код)', accessor: (r) => r.serviceCode, width: 110 },
+      { id: 'treatmentDuration', header: 'Тривалість лікування', accessor: (r) => r.treatmentDuration, type: 'number' },
+      { id: 'interventionsCodes', header: 'Втручання', accessor: (r) => r.interventionsCodes?.join(', ') ?? '' },
+      { id: 'mainDiagnosis', header: 'Діагноз', accessor: (r) => r.mainDiagnosis },
+      { id: 'statInclusion', header: 'У статистиці', type: 'boolean', accessor: (r) => r.statInclusion },
+      { id: 'reportInclusion', header: 'У звіті', type: 'boolean', accessor: (r) => r.reportInclusion },
+      { id: 'doctorName', header: 'Лікар', accessor: (r) => r.doctorName, width: 160 },
+      { id: 'reportPayableAmount', header: 'Сума до сплати', type: 'number', accessor: (r) => r.reportPayableAmount },
+      {
+        id: 'startDate', header: 'Дата початку', type: 'date',
+        accessor: (r) => r.startDate, exportAccessor: (r) => fmtDate(r.startDate), render: (r) => fmtDate(r.startDate),
+      },
+      {
+        id: 'endDate', header: 'Дата закінчення', type: 'date',
+        accessor: (r) => r.endDate, exportAccessor: (r) => fmtDate(r.endDate), render: (r) => fmtDate(r.endDate),
+      },
+      {
+        id: 'esoDate', header: 'Внесено до ЕСОЗ', type: 'date',
+        accessor: (r) => r.esoDate, exportAccessor: (r) => fmtDate(r.esoDate), render: (r) => fmtDate(r.esoDate),
+      },
+      {
+        id: 'adjustmentAmounts', header: 'Перерахунки', filterable: false,
+        accessor: (r) => r.adjustmentAmounts.length > 0 ? r.adjustmentAmounts.map((a) => a.toFixed(2)).join('; ') : '',
+      },
     ];
-    const dynamic: ColumnDef<MedicalCaseDto>[] = dynamicKeys.map((key) => ({
+    const dynamic: DataGridColumn<MedicalCaseDto>[] = dynamicKeys.map((key) => ({
       id: key,
-      accessorFn: (row) => { const v = row.dynamicData[key]; return v != null ? String(v) : ''; },
       header: keyToShortName[key] ?? key,
+      accessor: (row) => { const v = row.dynamicData[key]; return v != null ? String(v) : ''; },
     }));
     return [...core, ...dynamic];
   }, [dynamicKeys, keyToShortName]);
 
-  const table = useReactTable({
-    data: cases, columns,
-    state: { columnVisibility },
-    onColumnVisibilityChange: setColumnVisibility,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true, manualSorting: true,
-    rowCount: pageMeta?.totalElements ?? 0,
-  });
+  const visibleColumns = useMemo(
+    () => allColumns.filter((c) => !hiddenCols.has(c.id)),
+    [allColumns, hiddenCols]
+  );
 
-  const exportToExcel = () => {
-    const headers = table.getVisibleLeafColumns().map((col) => typeof col.columnDef.header === 'string' ? col.columnDef.header : col.id);
-    const rows = table.getRowModel().rows.map((row) =>
-      table.getVisibleLeafColumns().map((col) => { const cell = row.getAllCells().find((c) => c.column.id === col.id); return cell ? cell.getValue() : ''; })
-    );
-    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Звіт');
-    XLSX.writeFile(wb, 'medical_cases.xlsx');
-  };
+  const toggleColumn = (id: string) =>
+    setHiddenCols((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
 
-  const sortIndicator = (colId: string) => {
-    if (!SORTABLE_COLS.has(colId)) return null;
-    const cur = sorting[0];
-    if (cur?.id !== colId) return <span className="ml-1 text-gray-300">↕</span>;
-    return <span className="ml-1">{cur.desc ? '↓' : '↑'}</span>;
-  };
+  const span = monthSpan(gate);
 
   return (
     <div className="flex flex-col gap-4">
@@ -333,30 +282,40 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
           <input
             type="checkbox"
             checked={noDateMode}
-            onChange={(e) => { setNoDateMode(e.target.checked); setLoaded(false); setCases([]); setPageMeta(null); }}
+            onChange={(e) => { setNoDateMode(e.target.checked); setLoaded(false); setCases([]); }}
             className="rounded"
           />
           Без дати
         </label>
         <div className="flex flex-col gap-1">
-          <label className={`text-xs ${noDateMode ? 'text-gray-300' : 'text-gray-500'}`}>Рік</label>
-          <select
-            value={gateYear}
-            onChange={(e) => setGateYear(Number(e.target.value))}
-            disabled={noDateMode}
-            className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 disabled:text-gray-300 disabled:border-gray-200 disabled:cursor-not-allowed"
-          >
+          <label className={`text-xs ${noDateMode ? 'text-gray-300' : 'text-gray-500'}`}>Від (рік)</label>
+          <select value={gate.yearFrom} disabled={noDateMode}
+            onChange={(e) => setGate((g) => ({ ...g, yearFrom: Number(e.target.value) }))}
+            className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 disabled:text-gray-300 disabled:border-gray-200">
             {YEAR_OPTIONS.map((y) => <option key={y} value={y}>{y}</option>)}
           </select>
         </div>
         <div className="flex flex-col gap-1">
-          <label className={`text-xs ${noDateMode ? 'text-gray-300' : 'text-gray-500'}`}>Місяць</label>
-          <select
-            value={gateMonth}
-            onChange={(e) => setGateMonth(Number(e.target.value))}
-            disabled={noDateMode}
-            className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 disabled:text-gray-300 disabled:border-gray-200 disabled:cursor-not-allowed"
-          >
+          <label className={`text-xs ${noDateMode ? 'text-gray-300' : 'text-gray-500'}`}>Від (місяць)</label>
+          <select value={gate.monthFrom} disabled={noDateMode}
+            onChange={(e) => setGate((g) => ({ ...g, monthFrom: Number(e.target.value) }))}
+            className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 disabled:text-gray-300 disabled:border-gray-200">
+            {MONTHS.map((m, i) => <option key={i + 1} value={i + 1}>{m}</option>)}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className={`text-xs ${noDateMode ? 'text-gray-300' : 'text-gray-500'}`}>До (рік)</label>
+          <select value={gate.yearTo} disabled={noDateMode}
+            onChange={(e) => setGate((g) => ({ ...g, yearTo: Number(e.target.value) }))}
+            className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 disabled:text-gray-300 disabled:border-gray-200">
+            {YEAR_OPTIONS.map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className={`text-xs ${noDateMode ? 'text-gray-300' : 'text-gray-500'}`}>До (місяць)</label>
+          <select value={gate.monthTo} disabled={noDateMode}
+            onChange={(e) => setGate((g) => ({ ...g, monthTo: Number(e.target.value) }))}
+            className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 disabled:text-gray-300 disabled:border-gray-200">
             {MONTHS.map((m, i) => <option key={i + 1} value={i + 1}>{m}</option>)}
           </select>
         </div>
@@ -369,94 +328,57 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
             disabled={deleting}
             className="text-xs px-4 py-1.5 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 disabled:opacity-50 transition-colors"
           >
-            {deleting ? 'Видалення…' : noDateMode ? 'Видалити всі без дати' : 'Видалити місяць'}
+            {deleting ? 'Видалення…' : noDateMode ? 'Видалити всі без дати' : 'Видалити період'}
           </button>
+        )}
+        {!noDateMode && span > LARGE_RANGE_MONTHS && (
+          <span className="text-xs text-amber-600">⚠ Великий діапазон ({span} міс.) — завантаження може зайняти час</span>
         )}
       </div>
 
       {deleteError && <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{deleteError}</div>}
 
-      {!loaded && (
+      {!loaded && !loading && (
         <p className="text-sm text-gray-400 text-center py-10">
-          {noDateMode ? 'Натисніть «Завантажити» щоб переглянути записи без дати' : 'Оберіть рік і місяць та натисніть «Завантажити»'}
+          {noDateMode ? 'Натисніть «Завантажити» щоб переглянути записи без дати' : 'Оберіть період та натисніть «Завантажити»'}
         </p>
       )}
 
-      {loaded && (
+      {loading && (
+        <p className="text-sm text-blue-500 text-center py-10">Завантаження…</p>
+      )}
+
+      {loaded && !loading && (
         <>
           <div className="flex items-center gap-2 flex-wrap">
-            <input placeholder="Лікар" value={filters.doctorName} onChange={(e) => handleFilterChange('doctorName', e.target.value)} className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 w-44" />
-            <input placeholder="Код пакету" value={filters.packageCode} onChange={(e) => handleFilterChange('packageCode', e.target.value)} className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 w-36" />
-            <input placeholder="Діагноз" value={filters.mainDiagnosis} onChange={(e) => handleFilterChange('mainDiagnosis', e.target.value)} className="text-xs border border-gray-300 rounded-lg px-2 py-1.5 w-36" />
-            <div className="ml-auto flex gap-2">
-              <button onClick={() => setSidebarOpen(!sidebarOpen)} className="text-xs px-3 py-1.5 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50">Налаштування колонок</button>
-              <button onClick={exportToExcel} className="text-xs px-3 py-1.5 bg-green-600 text-white rounded-lg hover:bg-green-700">Завантажити в Excel</button>
-            </div>
+            <button onClick={() => setSidebarOpen(!sidebarOpen)} className="text-xs px-3 py-1.5 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50">
+              Налаштування колонок
+            </button>
           </div>
 
           <div className="flex gap-4">
             {sidebarOpen && (
               <aside className="w-56 border border-gray-200 rounded-xl p-3 flex flex-col gap-1 bg-white shrink-0 self-start">
                 <p className="text-xs font-semibold text-gray-500 mb-1">Видимість колонок</p>
-                {table.getAllLeafColumns().map((col) => (
+                {allColumns.map((col) => (
                   <label key={col.id} className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
-                    <input type="checkbox" checked={col.getIsVisible()} onChange={col.getToggleVisibilityHandler()} className="rounded" />
-                    {typeof col.columnDef.header === 'string' ? col.columnDef.header : col.id}
+                    <input type="checkbox" checked={!hiddenCols.has(col.id)} onChange={() => toggleColumn(col.id)} className="rounded" />
+                    {col.header}
                   </label>
                 ))}
               </aside>
             )}
 
-            <div className="flex flex-col flex-1 gap-3 min-w-0">
-              <div className="flex items-center justify-between text-xs text-gray-500">
-                <span>Всього: {pageMeta?.totalElements ?? 0}</span>
-                {loading && <span className="text-blue-500">Завантаження...</span>}
-              </div>
-
-              <div className="overflow-x-auto border border-gray-200 rounded-xl">
-                <table className="text-xs w-full border-collapse">
-                  <thead className="bg-gray-50 sticky top-0">
-                    {table.getHeaderGroups().map((hg) => (
-                      <tr key={hg.id}>
-                        {hg.headers.map((header) => (
-                          <th
-                            key={header.id}
-                            onClick={() => handleSortToggle(header.id)}
-                            className={`px-3 py-2 text-left font-medium text-gray-600 border-b border-gray-200 whitespace-nowrap ${SORTABLE_COLS.has(header.id) ? 'cursor-pointer hover:bg-gray-100 select-none' : ''}`}
-                          >
-                            {flexRender(header.column.columnDef.header, header.getContext())}
-                            {sortIndicator(header.id)}
-                          </th>
-                        ))}
-                      </tr>
-                    ))}
-                  </thead>
-                  <tbody>
-                    {table.getRowModel().rows.map((row) => (
-                      <tr
-                        key={row.id}
-                        className="hover:bg-gray-50 border-b border-gray-100"
-                        onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, row: row.original }); }}
-                      >
-                        {row.getVisibleCells().map((cell) => (
-                          <td key={cell.id} className="px-3 py-1.5 text-gray-700 whitespace-nowrap max-w-50 truncate">
-                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {!loading && cases.length === 0 && <p className="text-center text-sm text-gray-400 py-10">Дані відсутні</p>}
-              </div>
-
-              {pageMeta && pageMeta.totalPages > 1 && (
-                <div className="flex items-center justify-between text-xs text-gray-600">
-                  <button onClick={() => setPage((p) => { const n = p - 1; fetchData(gateYear, gateMonth, noDateMode, filters, n, sorting); return n; })} disabled={page === 0} className="px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">← Попередня</button>
-                  <span>Сторінка {page + 1} з {pageMeta.totalPages}</span>
-                  <button onClick={() => setPage((p) => { const n = p + 1; fetchData(gateYear, gateMonth, noDateMode, filters, n, sorting); return n; })} disabled={page >= pageMeta.totalPages - 1} className="px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">Наступна →</button>
-                </div>
-              )}
+            <div className="flex-1 min-w-0">
+              <DataGrid
+                rows={cases}
+                columns={visibleColumns}
+                getRowId={(r) => r.id}
+                cacheKey={`medical-cases:${noDateMode ? 'no-date' : `${gate.yearFrom}-${gate.monthFrom}_${gate.yearTo}-${gate.monthTo}`}`}
+                exportFileName="medical_cases.xlsx"
+                onRowContextMenu={(row, e) => setCtxMenu({ x: e.clientX, y: e.clientY, row })}
+                emptyMessage="Дані відсутні"
+              />
             </div>
           </div>
         </>
@@ -465,7 +387,6 @@ export default function MedicalCasesTable({ tableState, onTableStateChange }: Pr
       {/* Context menu */}
       {ctxMenu && createPortal(
         <div
-          ref={ctxRef}
           style={{ position: 'fixed', top: ctxMenu.y, left: ctxMenu.x, zIndex: 9999 }}
           className="bg-white border border-gray-200 rounded-lg shadow-lg py-1 min-w-36"
         >

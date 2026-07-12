@@ -57,11 +57,12 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
   const [exactOpen, setExactOpen] = useState(false);
 
   const requiredKeys: string[] = REQUIRED_FIELDS_BY_TYPE[tableTypeCode] ?? [];
+  const varTableType = tableTypeCode === 'PERERAKHUNOK' ? 'ADJUSTMENT' : 'REPORT';
 
   useEffect(() => {
     Promise.all([
       triageExcel(file, tableTypeId, headerRowIndex),
-      getDictionary(),
+      getDictionary(varTableType),
     ]).then(([triageRes, dictRes]) => {
       setTriage(triageRes.data);
       setDictionary(dictRes.data);
@@ -152,7 +153,7 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
       return;
     }
     try {
-      const { data } = await createDictionaryVariable(form.shortName, form.dataType || 'STRING');
+      const { data } = await createDictionaryVariable(form.shortName, form.dataType || 'STRING', varTableType);
       setDictionary((prev) => [...prev, data]);
       setMapping(rawHeader, data.systemKey);
       setNewVarForms((prev) => { const c = { ...prev }; delete c[rawHeader]; return c; });
@@ -164,12 +165,6 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
 
   if (loading) return <p className="text-sm text-gray-400">Завантаження...</p>;
   if (!triage) return null;
-
-  const usedHeaders = new Set([
-    ...coreAssignedHeaders,
-    ...Object.keys(mappings),
-  ]);
-  const availableHeaders = excelHeaders.filter((h) => !usedHeaders.has(h) || coreAssignedHeaders.has(h));
 
   return (
     <div className="flex flex-col gap-6">

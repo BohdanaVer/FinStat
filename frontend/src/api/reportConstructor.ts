@@ -23,6 +23,8 @@ export interface ColumnDto {
   displayName: string;
   columnType: 'RAW_DECODING' | 'RAW_REPORT' | 'CALCULATED';
   sourceKey: string | null;
+  // true = intermediate helper column: computed and referable, but not shown in the report output
+  hidden: boolean;
   formulaPeriods: FormulaPeriodDto[];
 }
 
@@ -50,34 +52,30 @@ export interface CalculatedRowDto {
   columnValues: Record<string, unknown>;
   remarksFlags: Record<string, boolean>;
   remarksList: string[];
-}
-
-export interface CalculatedRowPage {
-  content: CalculatedRowDto[];
-  totalElements: number;
-  totalPages: number;
-  page: number;
-  size: number;
+  // false = row filter excluded this case (RAW columns shown, CALCULATED/remarks blank)
+  included: boolean;
 }
 
 export interface CreateTemplateRequest { name: string; }
 export interface UpdateTemplateRequest {
   name?: string;
   isMain?: boolean;
-  rowFilterExpr?: string;
+  // The row filter SpEL is derived server-side from the AST. null AST = untouched,
+  // { type: 'EMPTY' } = clear, otherwise the tree is compiled.
   rowFilterAst?: Record<string, unknown>;
 }
 export interface CreateColumnRequest {
   displayName: string;
   columnType: 'RAW_DECODING' | 'RAW_REPORT' | 'CALCULATED';
   sourceKey?: string;
+  hidden?: boolean;
 }
-export interface UpdateColumnRequest { displayName?: string; sourceKey?: string; }
+export interface UpdateColumnRequest { displayName?: string; sourceKey?: string; hidden?: boolean; }
 export interface SaveFormulaRequest {
   packageCode: string;
   validFrom: string;
   validTo?: string;
-  formulaExpression: string;
+  // The SpEL is derived server-side from the AST (the block editor is the source of truth).
   formulaAst: Record<string, unknown>;
 }
 export interface ReorderColumnsRequest {
@@ -86,7 +84,7 @@ export interface ReorderColumnsRequest {
 export interface CreateRemarkRequest { name: string; }
 export interface SaveRemarkConditionRequest {
   neverAppears: boolean;
-  conditionExpression?: string;
+  // The SpEL condition is derived server-side from the AST.
   conditionAst?: Record<string, unknown>;
 }
 
@@ -142,8 +140,11 @@ export const reportConstructorApi = {
   calculate: (id: string, year: number, month: number) =>
     api.post(`/report-templates/${id}/calculate`, { year, month }),
 
-  getResults: (id: string, year: number, month: number, page = 0, size = 50) =>
-    api.get<CalculatedRowPage>(`/report-templates/${id}/results`, {
-      params: { year, month, page, size }
+  calculateRange: (id: string, yearFrom: number, monthFrom: number, yearTo: number, monthTo: number) =>
+    api.post(`/report-templates/${id}/calculate-range`, { yearFrom, monthFrom, yearTo, monthTo }),
+
+  getResults: (id: string, yearFrom: number, monthFrom: number, yearTo: number, monthTo: number) =>
+    api.get<CalculatedRowDto[]>(`/report-templates/${id}/results`, {
+      params: { yearFrom, monthFrom, yearTo, monthTo }
     }).then(r => r.data),
 };
