@@ -46,13 +46,16 @@ class ImportServiceImpl implements ImportService {
 
     private final ExcelParserService excelParser;
     private final MappingTriageService triageService;
+    private final DoctorMappingService doctorMappingService;
     private final SplittingService splittingService;
     private final DiagnosisParserService diagnosisParser;
     private final DictionaryVariableRepository dictionaryRepo;
     private final TableTypeSettingsRepository tableTypeRepo;
     private final MappingRuleRepository mappingRuleRepo;
+    private final DoctorMappingRuleRepository doctorMappingRuleRepo;
     private final MedicalCaseRepository medicalCaseRepo;
     private final CaseAdjustmentRepository adjustmentRepo;
+    private final com.finstat.backend.hr.HrService hrService;
 
     // ─── Public API ──────────────────────────────────────────────────────────
 
@@ -76,6 +79,7 @@ class ImportServiceImpl implements ImportService {
                 "Невідомий тип звіту: " + request.tableTypeId()));
 
         upsertMappingRules(tableType, request.mappings());
+        upsertDoctorMappingRules(request.doctorMappings());
 
         Map<String, String> typeByKey = new HashMap<>();
         dictionaryRepo.findAll().forEach(v -> typeByKey.put(v.getSystemKey(), v.getDataType()));
@@ -85,8 +89,34 @@ class ImportServiceImpl implements ImportService {
         if (TableTypeInitializer.CODE_PERERAKHUNOK.equals(tableType.getCode())) {
             processAdjustments(rows, request.mappings(), typeByKey);
         } else {
-            processMedicalCases(rows, request.mappings(), typeByKey);
+            processMedicalCases(rows, request.mappings(), typeByKey, resolveDoctorMap(request.doctorMappings()));
         }
+    }
+
+    /** rawНазва (нормалізована) → id лікаря: усі збережені правила + перевизначення з запиту. */
+    private Map<String, UUID> resolveDoctorMap(Map<String, UUID> requestMappings) {
+        Map<String, UUID> resolved = new HashMap<>();
+        doctorMappingRuleRepo.findAll().forEach(r -> resolved.put(normDoctor(r.getRawName()), r.getDoctorId()));
+        if (requestMappings != null) {
+            requestMappings.forEach((raw, id) -> { if (id != null) resolved.put(normDoctor(raw), id); });
+        }
+        return resolved;
+    }
+
+    private void upsertDoctorMappingRules(Map<String, UUID> doctorMappings) {
+        if (doctorMappings == null || doctorMappings.isEmpty()) return;
+        for (Map.Entry<String, UUID> e : doctorMappings.entrySet()) {
+            if (e.getKey() == null || e.getKey().isBlank() || e.getValue() == null) continue;
+            String raw = e.getKey().trim();
+            DoctorMappingRule rule = doctorMappingRuleRepo.findByRawName(raw).orElseGet(DoctorMappingRule::new);
+            rule.setRawName(raw);
+            rule.setDoctorId(e.getValue());
+            doctorMappingRuleRepo.save(rule);
+        }
+    }
+
+    private static String normDoctor(String raw) {
+        return raw == null ? null : raw.trim().toLowerCase();
     }
 
     @Override
@@ -132,6 +162,39 @@ class ImportServiceImpl implements ImportService {
         mappingRuleRepo.deleteById(id);
     }
 
+    // ─── Мапінг лікарів ────────────────────────────────────────────────────────
+
+    @Override
+    @Transactional(readOnly = true)
+    public DoctorTriageResponse doctorTriage(MultipartFile file, DoctorTriageRequest request) {
+        String doctorHeader = request.columnMappings() == null ? null
+            : request.columnMappings().entrySet().stream()
+                .filter(e -> "doctor_name".equals(e.getValue()))
+                .map(Map.Entry::getKey)
+                .findFirst().orElse(null);
+        if (doctorHeader == null) {
+            return new DoctorTriageResponse(List.of(), List.of(), List.of());
+        }
+        List<Map<String, String>> rows = excelParser.parseFromRow(file, request.headerRowIndex());
+        LinkedHashSet<String> distinct = new LinkedHashSet<>();
+        for (Map<String, String> row : rows) {
+            String v = row.get(doctorHeader);
+            if (v != null && !v.isBlank()) distinct.add(v.trim());
+        }
+        return doctorMappingService.triage(new ArrayList<>(distinct));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public com.finstat.backend.hr.dto.DoctorDirectoryDto getDoctorsDirectory() {
+        return hrService.getDoctorDirectory();
+    }
+
+    @Override
+    public com.finstat.backend.hr.dto.DoctorRefDto createMappedDoctor(CreateMappedDoctorRequest request) {
+        return hrService.createDoctorInDepartment(request.fullName(), request.departmentId());
+    }
+
     @Override
     @Transactional(readOnly = true)
     public List<MedicalCaseDto> getMedicalCases(MedicalCaseFilter filter) {
@@ -149,7 +212,19 @@ class ImportServiceImpl implements ImportService {
                 Collectors.mapping(CaseAdjustment::getAmount, Collectors.toList())
             ));
 
-        return result.stream().map(c -> toDto(c, adjsByCase.getOrDefault(c.getId(), List.of()))).toList();
+        Map<UUID, String> doctorNames = resolveDoctorNames(result);
+        return result.stream()
+            .map(c -> toDto(c, adjsByCase.getOrDefault(c.getId(), List.of()), doctorNames))
+            .toList();
+    }
+
+    /** ПІБ змапованих лікарів (id → ПІБ) через HR-модуль — щоб показувати ім'я, не id. */
+    private Map<UUID, String> resolveDoctorNames(List<MedicalCase> cases) {
+        Set<UUID> ids = cases.stream()
+            .map(MedicalCase::getDoctorId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        return hrService.getDoctorNamesByIds(ids);
     }
 
     @Override
@@ -290,7 +365,10 @@ class ImportServiceImpl implements ImportService {
         MedicalCase saved = medicalCaseRepo.save(mc);
         List<BigDecimal> adjustments = adjustmentRepo.findByMedicalCaseIdIn(List.of(id))
                 .stream().map(CaseAdjustment::getAmount).toList();
-        return toDto(saved, adjustments);
+        Map<UUID, String> doctorNames = saved.getDoctorId() != null
+                ? hrService.getDoctorNamesByIds(List.of(saved.getDoctorId()))
+                : Map.of();
+        return toDto(saved, adjustments, doctorNames);
     }
 
     @Override
@@ -310,7 +388,7 @@ class ImportServiceImpl implements ImportService {
     // ─── Import processing ───────────────────────────────────────────────────
 
     private void processMedicalCases(List<Map<String, String>> rows, Map<String, String> mappings,
-                                      Map<String, String> typeByKey) {
+                                      Map<String, String> typeByKey, Map<String, UUID> doctorByRaw) {
         Set<String> allIdEmz = new LinkedHashSet<>();
         for (Map<String, String> row : rows) {
             for (Map.Entry<String, String> e : row.entrySet()) {
@@ -323,7 +401,7 @@ class ImportServiceImpl implements ImportService {
             .stream().collect(Collectors.toMap(MedicalCase::getIdEmz, mc -> mc));
 
         List<MedicalCase> toSave = rows.stream()
-            .map(row -> buildMedicalCase(row, mappings, typeByKey, existingByEmz))
+            .map(row -> buildMedicalCase(row, mappings, typeByKey, existingByEmz, doctorByRaw))
             .filter(Objects::nonNull)
             .toList();
         List<MedicalCase> saved = medicalCaseRepo.saveAll(toSave);
@@ -361,7 +439,8 @@ class ImportServiceImpl implements ImportService {
 
     private MedicalCase buildMedicalCase(Map<String, String> row, Map<String, String> mappings,
                                           Map<String, String> typeByKey,
-                                          Map<String, MedicalCase> existingByEmz) {
+                                          Map<String, MedicalCase> existingByEmz,
+                                          Map<String, UUID> doctorByRaw) {
         Map<String, Object> dynamic = new HashMap<>();
         String idEmz = null;
         Integer year = null, month = null, duration = null;
@@ -408,7 +487,11 @@ class ImportServiceImpl implements ImportService {
         if (diagnosis != null)   mc.setMainDiagnosis(diagnosis);
         if (statInclusion != null)   mc.setStatInclusion(statInclusion);
         if (reportInclusion != null) mc.setReportInclusion(reportInclusion);
-        if (doctor != null)      mc.setDoctorName(doctor);
+        if (doctor != null) {
+            mc.setDoctorName(doctor);
+            UUID docId = doctorByRaw.get(normDoctor(doctor));
+            if (docId != null) mc.setDoctorId(docId);
+        }
         if (start != null)       mc.setStartDate(start);
         if (end != null)         mc.setEndDate(end);
         if (payable != null)     mc.setReportPayableAmount(payable);
@@ -541,13 +624,16 @@ class ImportServiceImpl implements ImportService {
         return new DictionaryVariableDto(v.getId(), v.getSystemKey(), v.getShortName(), v.getDataType(), v.getTableType());
     }
 
-    private MedicalCaseDto toDto(MedicalCase c, List<BigDecimal> adjustments) {
+    private MedicalCaseDto toDto(MedicalCase c, List<BigDecimal> adjustments, Map<UUID, String> doctorNames) {
+        String display = c.getDoctorId() != null
+            ? doctorNames.getOrDefault(c.getDoctorId(), c.getDoctorName())
+            : c.getDoctorName();
         return new MedicalCaseDto(
             c.getId(), c.getIdEmz(), c.getReportYear(), c.getReportMonth(),
             c.getPackageCode(), c.getServiceCode(), c.getTreatmentDuration(),
             c.getInterventionsCodes(), c.getMainDiagnosis(),
             c.getStatInclusion(), c.getReportInclusion(),
-            c.getDoctorName(), c.getStartDate(), c.getEndDate(),
+            c.getDoctorName(), c.getDoctorId(), display, c.getStartDate(), c.getEndDate(),
             c.getReportPayableAmount(), c.getEsoDate(), adjustments, c.getDynamicData()
         );
     }

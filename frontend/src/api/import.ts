@@ -28,6 +28,45 @@ export interface SaveMappingRequest {
   tableTypeId: number;
   headerRowIndex: number;
   mappings: Record<string, string>;
+  /** rawНазваЛікаря → id лікаря у Кадрах. Порожньо для типів без лікаря. */
+  doctorMappings?: Record<string, string>;
+}
+
+// ─── Мапінг лікарів ─────────────────────────────────────────────────────────
+
+export interface DoctorExactMatch {
+  rawName: string;
+  doctorId: string;
+  fullName: string;
+}
+
+export interface DoctorFuzzyMatch {
+  rawName: string;
+  suggestedDoctorId: string;
+  suggestedFullName: string;
+  similarity: number;
+}
+
+export interface DoctorTriageResponse {
+  exactMatches: DoctorExactMatch[];
+  fuzzyMatches: DoctorFuzzyMatch[];
+  unmapped: string[];
+}
+
+export interface DoctorRef {
+  id: string;
+  fullName: string;
+}
+
+export interface DoctorDirectoryDept {
+  id: string;
+  name: string;
+  doctors: DoctorRef[];
+}
+
+export interface DoctorDirectory {
+  departments: DoctorDirectoryDept[];
+  unassigned: DoctorRef[];
 }
 
 export interface DictionaryVariableDto {
@@ -58,6 +97,9 @@ export interface MedicalCaseDto {
   statInclusion: boolean | null;
   reportInclusion: boolean | null;
   doctorName: string | null;
+  doctorId: string | null;
+  /** ПІБ змапованого лікаря (або сирий doctorName). Показувати це, не id. */
+  doctorDisplayName: string | null;
   startDate: string | null;
   endDate: string | null;
   reportPayableAmount: number | null;
@@ -135,6 +177,21 @@ export const getMappingRules = (tableTypeId: number) =>
 
 export const deleteMappingRule = (id: string) =>
   api.delete(`/import/mapping-rules/${id}`);
+
+// ─── Мапінг лікарів ─────────────────────────────────────────────────────────
+
+export const doctorTriage = (file: File, headerRowIndex: number, columnMappings: Record<string, string>) => {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('request', new Blob([JSON.stringify({ headerRowIndex, columnMappings })], { type: 'application/json' }));
+  return api.post<DoctorTriageResponse>('/import/doctor-triage', form);
+};
+
+export const getDoctorsDirectory = () =>
+  api.get<DoctorDirectory>('/import/doctors-directory');
+
+export const createMappedDoctor = (fullName: string, departmentId: string) =>
+  api.post<DoctorRef>('/import/doctors', { fullName, departmentId });
 
 export const getAdjustments = (yearFrom: number, monthFrom: number, yearTo: number, monthTo: number) =>
   api.get<CaseAdjustmentDto[]>('/import/adjustments', { params: { yearFrom, monthFrom, yearTo, monthTo } });

@@ -89,7 +89,7 @@ class AggregateReportController {
     }
 
     @GetMapping("/{id}/results")
-    ResponseEntity<List<AggregateRowDto>> getResults(
+    ResponseEntity<List<AggregateDisplayRowDto>> getResults(
             @PathVariable UUID id,
             @RequestParam int yearFrom,
             @RequestParam int monthFrom,

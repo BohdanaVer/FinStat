@@ -33,5 +33,5 @@ public interface AggregateReportService {
 
     void calculateRange(UUID aggregateReportId, CalculateRangeRequest req);
 
-    List<AggregateRowDto> getResults(UUID aggregateReportId, int yearFrom, int monthFrom, int yearTo, int monthTo);
+    List<AggregateDisplayRowDto> getResults(UUID aggregateReportId, int yearFrom, int monthFrom, int yearTo, int monthTo);
 }

@@ -3,7 +3,6 @@ import {
   triageExcel,
   getDictionary,
   createDictionaryVariable,
-  saveMapping,
   type TriageResponse,
   type DictionaryVariableDto,
   type FuzzyMatch,
@@ -15,7 +14,8 @@ interface Props {
   headerRowIndex: number;
   tableTypeId: number;
   tableTypeCode: string;
-  onDone: () => void;
+  /** Передає зведений мапінг колонок далі (мапінг лікарів або одразу імпорт). */
+  onColumnsMapped: (merged: Record<string, string>) => void;
   onCancel: () => void;
 }
 
@@ -40,7 +40,7 @@ const CORE_FIELD_LABELS: Record<string, string> = {
   reason: 'Причина перерахунку',
 };
 
-export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, tableTypeCode, onDone, onCancel }: Props) {
+export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, tableTypeCode, onColumnsMapped, onCancel }: Props) {
   const [triage, setTriage] = useState<TriageResponse | null>(null);
   const [dictionary, setDictionary] = useState<DictionaryVariableDto[]>([]);
   const [excelHeaders, setExcelHeaders] = useState<string[]>([]);
@@ -52,11 +52,12 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
   const [newVarForms, setNewVarForms] = useState<Record<string, { shortName: string; dataType: string }>>({});
 
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exactOpen, setExactOpen] = useState(false);
 
   const requiredKeys: string[] = REQUIRED_FIELDS_BY_TYPE[tableTypeCode] ?? [];
+  // Типи зі стовпцем «Лікар» ведуть на крок зіставлення лікарів.
+  const willMapDoctors = tableTypeCode === 'ROZSHYFROVKA' || tableTypeCode === 'ZVIT';
   const varTableType = tableTypeCode === 'PERERAKHUNOK' ? 'ADJUSTMENT' : 'REPORT';
 
   useEffect(() => {
@@ -127,22 +128,14 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
 
   const canSave = allUnmappedHandled && allCoreAssigned && !hasDuplicates();
 
-  const handleSave = async () => {
+  const handleSave = () => {
     if (!canSave) return;
-    setSaving(true);
-    try {
-      const coreMappingsInverted: Record<string, string> = {};
-      Object.entries(coreFieldMappings).forEach(([sysKey, rawHeader]) => {
-        if (rawHeader) coreMappingsInverted[rawHeader] = sysKey;
-      });
-      const merged = { ...coreMappingsInverted, ...mappings };
-      await saveMapping(file, { tableTypeId, headerRowIndex, mappings: merged });
-      onDone();
-    } catch {
-      setError('Помилка при збереженні мапінгу');
-    } finally {
-      setSaving(false);
-    }
+    const coreMappingsInverted: Record<string, string> = {};
+    Object.entries(coreFieldMappings).forEach(([sysKey, rawHeader]) => {
+      if (rawHeader) coreMappingsInverted[rawHeader] = sysKey;
+    });
+    const merged = { ...coreMappingsInverted, ...mappings };
+    onColumnsMapped(merged);
   };
 
   const handleCreateVar = async (rawHeader: string) => {
@@ -484,10 +477,10 @@ export default function ImportMappingStep({ file, headerRowIndex, tableTypeId, t
 
       <button
         onClick={handleSave}
-        disabled={!canSave || saving}
+        disabled={!canSave}
         className="self-end px-6 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
       >
-        {saving ? 'Збереження...' : 'Зберегти і завантажити'}
+        {willMapDoctors ? 'Далі: зіставлення лікарів →' : 'Зберегти і завантажити'}
       </button>
     </div>
   );

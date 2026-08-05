@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import NavBar from '../components/NavBar';
 import { ConfirmModal, PromptModal } from '../components/dialogs';
 import {
@@ -16,13 +16,14 @@ import {
   arrayMove,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import * as XLSX from 'xlsx';
 import { aggregateReportApi } from '../api/aggregateReport';
 import type {
   AggregateReportDto,
   AggregateColumnDto,
   AggregateColumnKind,
   AggFunc,
-  AggregateRowDto,
+  AggregateDisplayRowDto,
 } from '../api/aggregateReport';
 import { reportConstructorApi } from '../api/reportConstructor';
 import type { TemplateDto, ColumnDto } from '../api/reportConstructor';
@@ -34,8 +35,6 @@ import { fieldSource } from '../utils/fieldSource';
 import FormulaBlockEditor from '../components/formula/FormulaBlockEditor';
 import { normalizeAst, toApiAst, isComplete, type Slot } from '../components/formula/ast';
 import type { ColumnOption } from '../components/formula/labels';
-import DataGrid from '../components/datagrid/DataGrid';
-import type { DataGridColumn } from '../components/datagrid/types';
 import { getCached, setCached } from '../utils/tableCache';
 
 // ─── constants ──────────────────────────────────────────────────────────────
@@ -605,7 +604,7 @@ function ResultsPanel({ report, columns }: ResultsPanelProps) {
     yearFrom: now.getFullYear(), monthFrom: now.getMonth() + 1, yearTo: now.getFullYear(), monthTo: now.getMonth() + 1,
   });
   const [calculating, setCalculating] = useState(false);
-  const [rows, setRows] = useState<AggregateRowDto[] | null>(null);
+  const [rows, setRows] = useState<AggregateDisplayRowDto[] | null>(null);
   const [loadingResults, setLoadingResults] = useState(false);
   const [err, setErr] = useState('');
 
@@ -614,7 +613,7 @@ function ResultsPanel({ report, columns }: ResultsPanelProps) {
 
   // Show cached results instantly on mount — leaving and returning to this tab doesn't refetch.
   useEffect(() => {
-    const cached = getCached<AggregateRowDto[]>(aggDataCacheKey(gate));
+    const cached = getCached<AggregateDisplayRowDto[]>(aggDataCacheKey(gate));
     if (cached) setRows(cached);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -653,15 +652,19 @@ function ResultsPanel({ report, columns }: ResultsPanelProps) {
     await fetchResults(gate);
   };
 
-  const dataColumns = useMemo<DataGridColumn<AggregateRowDto>[]>(() => columns.map((col): DataGridColumn<AggregateRowDto> => ({
-    id: col.id,
-    header: col.displayName,
-    accessor: (r) => {
-      const v = r.columnValues[col.id];
-      if (v === null || v === undefined) return null;
-      return typeof v === 'object' ? JSON.stringify(v) : (v as string | number | boolean);
-    },
-  })), [columns]);
+  const handleExport = () => {
+    if (!rows) return;
+    const header = ['Група / Рядок', ...columns.map(c => c.displayName)];
+    const body = rows.map(r => [
+      // Відступ у першому стовпці передає ієрархію в Excel.
+      '    '.repeat(r.depth) + r.label,
+      ...columns.map(c => cellText(r.columnValues[c.id])),
+    ]);
+    const ws = XLSX.utils.aoa_to_sheet([header, ...body]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Зведений');
+    XLSX.writeFile(wb, `зведений_${gate.yearFrom}_${String(gate.monthFrom).padStart(2, '0')}.xlsx`);
+  };
 
   const span = aggMonthSpan(gate);
 
@@ -723,16 +726,77 @@ function ResultsPanel({ report, columns }: ResultsPanelProps) {
       )}
 
       {rows && !calculating && !loadingResults && (
-        <DataGrid
-          rows={rows}
-          columns={dataColumns}
-          getRowId={(r) => r.id}
-          cacheKey={`aggregate-results:${report.id}:${gate.yearFrom}-${gate.monthFrom}_${gate.yearTo}-${gate.monthTo}`}
-          exportFileName={`зведений_${gate.yearFrom}_${String(gate.monthFrom).padStart(2, '0')}.xlsx`}
-          emptyMessage="Немає результатів"
-        />
+        rows.length === 0 ? (
+          <p className="text-sm text-gray-400 text-center py-10">Немає результатів</p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <div className="flex justify-end">
+              <button
+                onClick={handleExport}
+                className="text-sm px-4 py-2 border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50"
+              >
+                Експорт в Excel
+              </button>
+            </div>
+            <div className="border border-gray-200 rounded-xl overflow-auto">
+              <table className="w-full text-sm border-collapse">
+                <thead className="bg-gray-50 sticky top-0">
+                  <tr className="text-left text-xs text-gray-500 uppercase tracking-wider">
+                    <th className="px-3 py-2 font-semibold border-b border-gray-200 min-w-64">Група / Рядок</th>
+                    {columns.map(c => (
+                      <th key={c.id} className="px-3 py-2 font-semibold border-b border-gray-200 text-right whitespace-nowrap">
+                        {c.displayName}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <AggregateResultRow key={i} row={r} columns={columns} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
       )}
     </div>
+  );
+}
+
+/** Значення комірки як текст (для таблиці та експорту). */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'object') return JSON.stringify(v);
+  if (typeof v === 'number') return String(v);
+  return String(v);
+}
+
+/** Рядок ієрархічного зведеного звіту: заголовок групи / дані / підсумок / усього. */
+function AggregateResultRow({ row, columns }: { row: AggregateDisplayRowDto; columns: AggregateColumnDto[] }) {
+  const isGroup = row.type === 'GROUP';
+  const isSubtotal = row.type === 'SUBTOTAL';
+  const isGrand = row.type === 'GRAND_TOTAL';
+
+  const rowCls = isGroup
+    ? 'bg-gray-50 font-semibold text-gray-800'
+    : isGrand
+    ? 'bg-blue-50 font-semibold text-blue-800 border-t-2 border-blue-200'
+    : isSubtotal
+    ? 'bg-gray-50/60 font-medium text-gray-700 border-t border-gray-200'
+    : 'hover:bg-gray-50 text-gray-700';
+
+  return (
+    <tr className={`border-b border-gray-100 last:border-b-0 ${rowCls}`}>
+      <td className="px-3 py-1.5 whitespace-nowrap">
+        <span style={{ paddingLeft: `${row.depth * 18}px` }}>{row.label}</span>
+      </td>
+      {columns.map(c => (
+        <td key={c.id} className="px-3 py-1.5 text-right whitespace-nowrap tabular-nums">
+          {cellText(row.columnValues[c.id])}
+        </td>
+      ))}
+    </tr>
   );
 }
 

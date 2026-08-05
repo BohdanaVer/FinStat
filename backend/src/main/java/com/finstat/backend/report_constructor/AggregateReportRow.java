@@ -45,6 +45,17 @@ class AggregateReportRow {
     @Column(name = "column_values", nullable = false, columnDefinition = "jsonb")
     private Map<String, Object> columnValues;
 
+    // Відділення лікаря на місяць цього рядка (заповнюється лише коли лікар — ключ групування).
+    // Дає неявний рівень «Відділення» над лікарями у зведеному звіті (Завдання 2).
+    @Column(name = "department_name", length = 200)
+    private String departmentName;
+
+    @Column(name = "department_order")
+    private Integer departmentOrder;
+
+    @Column(name = "doctor_order")
+    private Integer doctorOrder;
+
     @Column(name = "calculated_at")
     private LocalDateTime calculatedAt;
 }

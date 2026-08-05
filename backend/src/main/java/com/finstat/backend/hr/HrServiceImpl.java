@@ -698,6 +698,80 @@ class HrServiceImpl implements HrService {
     }
 
     // =========================================================================
+    // Довідник для інших модулів (мапінг лікарів на імпорті)
+    // =========================================================================
+
+    @Override
+    @Transactional(readOnly = true)
+    public DoctorDirectoryDto getDoctorDirectory() {
+        String month = YearMonth.now().toString();
+        List<Department> departments = departmentRepo.findAllByOrderByDisplayOrder();
+        List<Doctor> doctors = doctorRepo.findAllByOrderByOrderInDept();
+
+        Map<UUID, UUID> activeDept = deptPeriodRepo.findAllActiveAt(month).stream()
+                .collect(Collectors.toMap(DoctorDepartmentPeriod::getDoctorId,
+                        DoctorDepartmentPeriod::getDepartmentId, (a, b) -> a));
+
+        Map<UUID, List<DoctorRefDto>> byDept = new HashMap<>();
+        List<DoctorRefDto> unassigned = new ArrayList<>();
+        for (Doctor d : doctors) {
+            DoctorRefDto ref = new DoctorRefDto(d.getId(), d.getFullName());
+            UUID deptId = activeDept.get(d.getId());
+            if (deptId == null) unassigned.add(ref);
+            else byDept.computeIfAbsent(deptId, k -> new ArrayList<>()).add(ref);
+        }
+
+        List<DoctorDirectoryDto.Dept> deptDtos = departments.stream()
+                .map(d -> new DoctorDirectoryDto.Dept(d.getId(), d.getName(),
+                        byDept.getOrDefault(d.getId(), List.of())))
+                .toList();
+        return new DoctorDirectoryDto(deptDtos, unassigned);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> getDoctorNamesByIds(java.util.Collection<UUID> ids) {
+        if (ids == null || ids.isEmpty()) return Map.of();
+        return doctorRepo.findAllById(ids).stream()
+                .collect(Collectors.toMap(Doctor::getId, Doctor::getFullName));
+    }
+
+    @Override
+    @Transactional
+    public DoctorRefDto createDoctorInDepartment(String fullName, UUID departmentId) {
+        DoctorDto created = createDoctor(new CreateDoctorRequest(
+                fullName, null, departmentId, YearMonth.now().toString()));
+        return new DoctorRefDto(created.id(), created.fullName());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, DoctorPlacementDto> getDoctorPlacements(java.util.Collection<UUID> doctorIds, String month) {
+        if (doctorIds == null || doctorIds.isEmpty() || !PeriodUtils.isValidPeriod(month)) return Map.of();
+        java.util.Set<UUID> wanted = new java.util.HashSet<>(doctorIds);
+
+        Map<UUID, UUID> activeDept = deptPeriodRepo.findAllActiveAt(month).stream()
+                .filter(p -> wanted.contains(p.getDoctorId()))
+                .collect(Collectors.toMap(DoctorDepartmentPeriod::getDoctorId,
+                        DoctorDepartmentPeriod::getDepartmentId, (a, b) -> a));
+        if (activeDept.isEmpty()) return Map.of();
+
+        Map<UUID, Department> deptById = departmentRepo.findAllById(new java.util.HashSet<>(activeDept.values()))
+                .stream().collect(Collectors.toMap(Department::getId, d -> d));
+        Map<UUID, Integer> orderByDoctor = doctorRepo.findAllById(wanted).stream()
+                .collect(Collectors.toMap(Doctor::getId, Doctor::getOrderInDept));
+
+        Map<UUID, DoctorPlacementDto> result = new HashMap<>();
+        activeDept.forEach((doctorId, deptId) -> {
+            Department d = deptById.get(deptId);
+            if (d == null) return;
+            result.put(doctorId, new DoctorPlacementDto(d.getId(), d.getName(), d.getDisplayOrder(),
+                    orderByDoctor.getOrDefault(doctorId, 0)));
+        });
+        return result;
+    }
+
+    // =========================================================================
     // Часові рушії
     // =========================================================================
 

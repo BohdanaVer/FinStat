@@ -65,6 +65,10 @@ public class MedicalCase implements Persistable<UUID> {
     @Column(name = "doctor_name", length = 255)
     private String doctorName;
 
+    /** Лікар із Кадрів, змапований при імпорті (null = не змапований). Відображаємо ПІБ, не id. */
+    @Column(name = "doctor_id")
+    private UUID doctorId;
+
     @Column(name = "start_date")
     private LocalDateTime startDate;
 

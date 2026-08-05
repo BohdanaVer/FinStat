@@ -19,6 +19,9 @@ public record MedicalCaseDto(
     Boolean statInclusion,
     Boolean reportInclusion,
     String doctorName,
+    UUID doctorId,
+    /** ПІБ змапованого лікаря з Кадрів; якщо не змапований — сирий doctorName. Показувати це, не id. */
+    String doctorDisplayName,
     LocalDateTime startDate,
     LocalDateTime endDate,
     BigDecimal reportPayableAmount,

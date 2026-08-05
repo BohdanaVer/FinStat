@@ -29,6 +29,13 @@ public interface ImportService {
 
     void deleteMappingRule(UUID id);
 
+    // --- Мапінг лікарів ---
+    DoctorTriageResponse doctorTriage(MultipartFile file, DoctorTriageRequest request);
+
+    com.finstat.backend.hr.dto.DoctorDirectoryDto getDoctorsDirectory();
+
+    com.finstat.backend.hr.dto.DoctorRefDto createMappedDoctor(CreateMappedDoctorRequest request);
+
     List<MedicalCaseDto> getMedicalCases(MedicalCaseFilter filter);
 
     List<MedicalCase> getCasesForPeriod(int year, int month);

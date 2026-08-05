@@ -56,4 +56,15 @@ public interface HrService {
 
     // --- Обрахунок плану ---
     PlanReportDto calculatePlan(String month);
+
+    // --- Довідник для інших модулів (напр. мапінг лікарів на імпорті) ---
+    /** Лікарі, згруповані по відділеннях (у порядку з Кадрів), резолв на поточний місяць. */
+    DoctorDirectoryDto getDoctorDirectory();
+    /** ПІБ за id — для відображення імені замість id у чужих таблицях. */
+    java.util.Map<UUID, String> getDoctorNamesByIds(java.util.Collection<UUID> ids);
+    /** Створити лікаря з призначенням у відділення з поточного місяця (для «додати нового» при мапінгу). */
+    DoctorRefDto createDoctorInDepartment(String fullName, UUID departmentId);
+
+    /** Розташування лікарів на місяць (відділення + порядки) — для групування зведеного звіту. */
+    java.util.Map<UUID, DoctorPlacementDto> getDoctorPlacements(java.util.Collection<UUID> doctorIds, String month);
 }

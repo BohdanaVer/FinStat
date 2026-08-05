@@ -45,9 +45,13 @@ export interface ReorderAggregateColumnsRequest {
   items: { columnId: string; newOrder: number }[];
 }
 
-export interface AggregateRowDto {
-  id: string;
-  groupValues: Record<string, unknown>;
+export type AggregateDisplayRowType = 'GROUP' | 'DATA' | 'SUBTOTAL' | 'GRAND_TOTAL';
+
+/** Рядок ієрархічного (з відступами) відображення зведеного звіту. */
+export interface AggregateDisplayRowDto {
+  type: AggregateDisplayRowType;
+  depth: number;
+  label: string;
   columnValues: Record<string, unknown>;
 }
 
@@ -90,7 +94,7 @@ export const aggregateReportApi = {
     api.post(`/aggregate-reports/${id}/calculate-range`, { yearFrom, monthFrom, yearTo, monthTo }),
 
   getResults: (id: string, yearFrom: number, monthFrom: number, yearTo: number, monthTo: number) =>
-    api.get<AggregateRowDto[]>(`/aggregate-reports/${id}/results`, {
+    api.get<AggregateDisplayRowDto[]>(`/aggregate-reports/${id}/results`, {
       params: { yearFrom, monthFrom, yearTo, monthTo }
     }).then(r => r.data),
 };

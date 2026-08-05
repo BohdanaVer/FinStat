@@ -2,9 +2,11 @@ import { useState } from 'react';
 import NavBar from '../components/NavBar';
 import ImportPreviewStep from '../components/import/ImportPreviewStep';
 import ImportMappingStep from '../components/import/ImportMappingStep';
+import DoctorMappingStep from '../components/import/DoctorMappingStep';
 import MedicalCasesTable from '../components/import/MedicalCasesTable';
 import MappingManagementScreen from '../components/import/MappingManagementScreen';
 import AdjustmentsTable from '../components/import/AdjustmentsTable';
+import { saveMapping } from '../api/import';
 
 type Tab = 'import' | 'cases' | 'adjustments' | 'mapping';
 type Step = 0 | 1 | 2;
@@ -35,6 +37,10 @@ export default function ImportPage() {
   const [tab, setTab] = useState<Tab>(readTab);
   const [step, setStep] = useState<Step>(0);
   const [wizard, setWizard] = useState<WizardState | null>(null);
+  // Крок 1 має дві фази: зіставлення колонок → (за потреби) зіставлення лікарів.
+  const [mappingPhase, setMappingPhase] = useState<'columns' | 'doctors'>('columns');
+  const [columnMappings, setColumnMappings] = useState<Record<string, string>>({});
+  const [importError, setImportError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(
     () => localStorage.getItem('import_sidebar') !== 'closed'
   );
@@ -52,11 +58,36 @@ export default function ImportPage() {
 
   const handlePreviewConfirm = (file: File, headerRowIndex: number, tableTypeId: number, tableTypeCode: string) => {
     setWizard({ file, headerRowIndex, tableTypeId, tableTypeCode });
+    setMappingPhase('columns');
+    setColumnMappings({});
+    setImportError(null);
     setStep(1);
   };
 
+  // Колонки зіставлені: якщо у звіті є лікар — переходимо до їх зіставлення, інакше одразу імпортуємо.
+  const handleColumnsMapped = async (merged: Record<string, string>) => {
+    if (!wizard) return;
+    setColumnMappings(merged);
+    const hasDoctor = Object.values(merged).includes('doctor_name');
+    if (wizard.tableTypeCode !== 'PERERAKHUNOK' && hasDoctor) {
+      setMappingPhase('doctors');
+      return;
+    }
+    try {
+      setImportError(null);
+      await saveMapping(wizard.file, {
+        tableTypeId: wizard.tableTypeId,
+        headerRowIndex: wizard.headerRowIndex,
+        mappings: merged,
+      });
+      setStep(2);
+    } catch {
+      setImportError('Помилка при збереженні мапінгу');
+    }
+  };
+
   const handleMappingDone = () => setStep(2);
-  const resetImport = () => { setStep(0); setWizard(null); };
+  const resetImport = () => { setStep(0); setWizard(null); setMappingPhase('columns'); setColumnMappings({}); setImportError(null); };
 
   return (
     <div className="h-screen flex flex-col bg-gray-50">
@@ -141,14 +172,28 @@ export default function ImportPage() {
 
               {step === 0 && <ImportPreviewStep onConfirm={handlePreviewConfirm} />}
               {step === 1 && wizard && (
-                <ImportMappingStep
-                  file={wizard.file}
-                  headerRowIndex={wizard.headerRowIndex}
-                  tableTypeId={wizard.tableTypeId}
-                  tableTypeCode={wizard.tableTypeCode}
-                  onDone={handleMappingDone}
-                  onCancel={resetImport}
-                />
+                <>
+                  {importError && <p className="text-sm text-red-500">{importError}</p>}
+                  {mappingPhase === 'columns' ? (
+                    <ImportMappingStep
+                      file={wizard.file}
+                      headerRowIndex={wizard.headerRowIndex}
+                      tableTypeId={wizard.tableTypeId}
+                      tableTypeCode={wizard.tableTypeCode}
+                      onColumnsMapped={handleColumnsMapped}
+                      onCancel={resetImport}
+                    />
+                  ) : (
+                    <DoctorMappingStep
+                      file={wizard.file}
+                      headerRowIndex={wizard.headerRowIndex}
+                      tableTypeId={wizard.tableTypeId}
+                      columnMappings={columnMappings}
+                      onDone={handleMappingDone}
+                      onBack={() => setMappingPhase('columns')}
+                    />
+                  )}
+                </>
               )}
               {step === 2 && (
                 <div className="flex flex-col gap-4">

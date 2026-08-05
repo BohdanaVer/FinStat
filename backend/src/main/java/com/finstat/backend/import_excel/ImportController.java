@@ -68,6 +68,26 @@ class ImportController {
         return ResponseEntity.noContent().build();
     }
 
+    // --- Мапінг лікарів ---
+
+    @PostMapping("/doctor-triage")
+    ResponseEntity<DoctorTriageResponse> doctorTriage(
+            @RequestParam("file") MultipartFile file,
+            @RequestPart("request") DoctorTriageRequest request) {
+        return ResponseEntity.ok(importService.doctorTriage(file, request));
+    }
+
+    @GetMapping("/doctors-directory")
+    ResponseEntity<com.finstat.backend.hr.dto.DoctorDirectoryDto> getDoctorsDirectory() {
+        return ResponseEntity.ok(importService.getDoctorsDirectory());
+    }
+
+    @PostMapping("/doctors")
+    ResponseEntity<com.finstat.backend.hr.dto.DoctorRefDto> createMappedDoctor(
+            @RequestBody CreateMappedDoctorRequest request) {
+        return ResponseEntity.ok(importService.createMappedDoctor(request));
+    }
+
     @GetMapping("/adjustments")
     ResponseEntity<List<CaseAdjustmentDto>> getAdjustments(
             @RequestParam Integer yearFrom,

@@ -230,7 +230,7 @@ export default function MedicalCasesTable() {
       { id: 'mainDiagnosis', header: 'Діагноз', accessor: (r) => r.mainDiagnosis },
       { id: 'statInclusion', header: 'У статистиці', type: 'boolean', accessor: (r) => r.statInclusion },
       { id: 'reportInclusion', header: 'У звіті', type: 'boolean', accessor: (r) => r.reportInclusion },
-      { id: 'doctorName', header: 'Лікар', accessor: (r) => r.doctorName, width: 160 },
+      { id: 'doctorName', header: 'Лікар', accessor: (r) => r.doctorDisplayName ?? r.doctorName, width: 160 },
       { id: 'reportPayableAmount', header: 'Сума до сплати', type: 'number', accessor: (r) => r.reportPayableAmount },
       {
         id: 'startDate', header: 'Дата початку', type: 'date',

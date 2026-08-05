@@ -1,5 +1,7 @@
 package com.finstat.backend.report_constructor;
 
+import com.finstat.backend.hr.HrService;
+import com.finstat.backend.hr.dto.DoctorPlacementDto;
 import com.finstat.backend.import_excel.ImportService;
 import com.finstat.backend.import_excel.MedicalCase;
 import com.finstat.backend.report_constructor.dto.*;
@@ -36,6 +38,10 @@ class AggregateReportServiceImpl implements AggregateReportService {
 
     private static final Set<String> AGG_FUNCS = Set.of("SUM", "MIN", "MAX", "COUNT", "AVG");
 
+    /** Ключ групування «Лікар» (core-поле). Наявність його дає неявний рівень «Відділення». */
+    private static final String DOCTOR_FIELD_KEY = "doctor_name";
+    private static final String NO_DEPARTMENT = "Без відділення";
+
     private final AggregateReportRepository aggregateReportRepo;
     private final AggregateGroupKeyRepository groupKeyRepo;
     private final AggregateColumnRepository aggregateColumnRepo;
@@ -47,6 +53,7 @@ class AggregateReportServiceImpl implements AggregateReportService {
     private final FormulaCompiler formulaCompiler;
     private final FormulaValidator formulaValidator;
     private final ImportService importService;
+    private final HrService hrService;
     private final ExpressionParser parser = new SpelExpressionParser();
 
     // ── Reports ──────────────────────────────────────────────────────────────
@@ -290,13 +297,30 @@ class AggregateReportServiceImpl implements AggregateReportService {
         Map<UUID, MedicalCase> casesById = importService.getCasesForPeriod(year, month).stream()
                 .collect(Collectors.toMap(MedicalCase::getId, mc -> mc, (a, b) -> a));
 
+        // Якщо лікар — ключ групування: групуємо за канонічним ПІБ з Кадрів (об'єднує варіанти запису)
+        // і резолвимо відділення на цей місяць для неявного рівня «Відділення».
+        boolean doctorIsKey = groupKeys.stream().anyMatch(k -> DOCTOR_FIELD_KEY.equals(k.getFieldKey()));
+        final Map<UUID, String> doctorNames;
+        final Map<UUID, DoctorPlacementDto> placements;
+        if (doctorIsKey) {
+            Set<UUID> doctorIds = casesById.values().stream()
+                    .map(MedicalCase::getDoctorId).filter(Objects::nonNull).collect(Collectors.toSet());
+            doctorNames = hrService.getDoctorNamesByIds(doctorIds);
+            placements = hrService.getDoctorPlacements(doctorIds, targetPeriod);
+        } else {
+            doctorNames = Map.of();
+            placements = Map.of();
+        }
+
         // Group source rows by the tuple of group-key field values.
         Map<List<Object>, List<CalculatedReportRow>> grouped = new LinkedHashMap<>();
         Map<List<Object>, MedicalCase> representatives = new LinkedHashMap<>();
         for (CalculatedReportRow row : sourceRows) {
             MedicalCase mc = casesById.get(row.getMedicalCaseId());
             if (mc == null) continue; // case removed since the source report was calculated — skip defensively
-            List<Object> tuple = groupKeys.stream().map(k -> McFieldResolver.resolve(mc, k.getFieldKey())).toList();
+            List<Object> tuple = groupKeys.stream()
+                    .map(k -> groupValue(mc, k.getFieldKey(), doctorNames))
+                    .toList();
             grouped.computeIfAbsent(tuple, t -> new ArrayList<>()).add(row);
             representatives.putIfAbsent(tuple, mc);
         }
@@ -382,10 +406,29 @@ class AggregateReportServiceImpl implements AggregateReportService {
             row.setGroupValues(groupValues);
             row.setColumnValues(columnValues);
             row.setCalculatedAt(LocalDateTime.now());
+
+            // Неявний рівень «Відділення» для лікаря (за станом на цей місяць).
+            if (doctorIsKey && representative != null && representative.getDoctorId() != null) {
+                DoctorPlacementDto pl = placements.get(representative.getDoctorId());
+                if (pl != null) {
+                    row.setDepartmentName(pl.departmentName());
+                    row.setDepartmentOrder(pl.departmentOrder());
+                    row.setDoctorOrder(pl.doctorOrder());
+                }
+            }
             results.add(row);
         }
 
         aggregateRowRepo.saveAll(results);
+    }
+
+    /** Значення ключа групування; для лікаря — канонічне ПІБ з Кадрів (за doctorId), інакше сире поле. */
+    private static Object groupValue(MedicalCase mc, String fieldKey, Map<UUID, String> doctorNames) {
+        if (DOCTOR_FIELD_KEY.equals(fieldKey) && mc.getDoctorId() != null) {
+            String canonical = doctorNames.get(mc.getDoctorId());
+            if (canonical != null) return canonical;
+        }
+        return McFieldResolver.resolve(mc, fieldKey);
     }
 
     /** First non-null value of {@code fieldKey} across the group's medical cases (constant when fieldKey is a group key). */
@@ -431,11 +474,153 @@ class AggregateReportServiceImpl implements AggregateReportService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<AggregateRowDto> getResults(UUID aggregateReportId, int yearFrom, int monthFrom, int yearTo, int monthTo) {
-        return aggregateRowRepo.findByAggregateReportIdAndReportPeriodBetween(
-                    aggregateReportId, yearFrom * 100 + monthFrom, yearTo * 100 + monthTo).stream()
-                .map(r -> new AggregateRowDto(r.getId(), r.getGroupValues(), r.getColumnValues()))
-                .toList();
+    public List<AggregateDisplayRowDto> getResults(UUID aggregateReportId, int yearFrom, int monthFrom, int yearTo, int monthTo) {
+        List<AggregateReportRow> leaves = aggregateRowRepo.findByAggregateReportIdAndReportPeriodBetween(
+                aggregateReportId, yearFrom * 100 + monthFrom, yearTo * 100 + monthTo);
+        if (leaves.isEmpty()) return List.of();
+
+        List<AggregateGroupKey> groupKeys = groupKeyRepo.findByAggregateReportIdOrderByKeyOrder(aggregateReportId);
+        List<AggregateColumn> columns = aggregateColumnRepo.findByAggregateReportIdOrderByColumnOrder(aggregateReportId);
+        return buildDisplayRows(leaves, groupKeys, columns);
+    }
+
+    // ── Ієрархічне відображення (Завдання 2) ─────────────────────────────────
+
+    /** Вузол дерева групування. */
+    private static final class Node {
+        final String label;
+        final int sortOrder;      // для відділення/лікаря — заданий порядок; інакше Integer.MAX_VALUE
+        final boolean byLabel;    // сортувати за підписом (для звичайних ключів)
+        final Map<String, Node> children = new LinkedHashMap<>();
+        final List<AggregateReportRow> leaves = new ArrayList<>(); // лише для термінальних вузлів
+
+        Node(String label, int sortOrder, boolean byLabel) {
+            this.label = label; this.sortOrder = sortOrder; this.byLabel = byLabel;
+        }
+    }
+
+    private record Segment(String label, int sortOrder, boolean byLabel) {}
+
+    private List<AggregateDisplayRowDto> buildDisplayRows(List<AggregateReportRow> leaves,
+                                                          List<AggregateGroupKey> groupKeys,
+                                                          List<AggregateColumn> columns) {
+        Node root = new Node("", 0, false);
+        for (AggregateReportRow leaf : leaves) {
+            Node cur = root;
+            for (Segment seg : pathOf(leaf, groupKeys)) {
+                cur = cur.children.computeIfAbsent(seg.label(),
+                        l -> new Node(seg.label(), seg.sortOrder(), seg.byLabel()));
+            }
+            cur.leaves.add(leaf);
+        }
+
+        List<AggregateDisplayRowDto> out = new ArrayList<>();
+        emitChildren(root, 0, columns, out);
+        // Загальний підсумок (корінь має підрядки).
+        out.add(new AggregateDisplayRowDto("GRAND_TOTAL", 0, "Усього", subtotal(leaves, columns)));
+        return out;
+    }
+
+    /** Шлях листа = сегменти по ключах групування; перед ключем «Лікар» вставляється «Відділення». */
+    private List<Segment> pathOf(AggregateReportRow leaf, List<AggregateGroupKey> groupKeys) {
+        List<Segment> path = new ArrayList<>();
+        for (AggregateGroupKey k : groupKeys) {
+            if (DOCTOR_FIELD_KEY.equals(k.getFieldKey())) {
+                String dept = leaf.getDepartmentName() != null ? leaf.getDepartmentName() : NO_DEPARTMENT;
+                int deptOrder = leaf.getDepartmentOrder() != null ? leaf.getDepartmentOrder() : Integer.MAX_VALUE;
+                path.add(new Segment(dept, deptOrder, false));
+                String doc = display(leaf.getGroupValues().get(k.getFieldKey()));
+                int docOrder = leaf.getDoctorOrder() != null ? leaf.getDoctorOrder() : Integer.MAX_VALUE;
+                path.add(new Segment(doc, docOrder, false));
+            } else {
+                path.add(new Segment(display(leaf.getGroupValues().get(k.getFieldKey())), Integer.MAX_VALUE, true));
+            }
+        }
+        return path;
+    }
+
+    private void emitChildren(Node parent, int depth, List<AggregateColumn> columns, List<AggregateDisplayRowDto> out) {
+        List<Node> sorted = new ArrayList<>(parent.children.values());
+        sorted.sort((a, b) -> {
+            if (!a.byLabel && !b.byLabel && a.sortOrder != b.sortOrder) {
+                return Integer.compare(a.sortOrder, b.sortOrder);
+            }
+            return a.label.compareToIgnoreCase(b.label);
+        });
+        for (Node child : sorted) {
+            if (child.children.isEmpty()) {
+                out.add(new AggregateDisplayRowDto("DATA", depth, child.label, combineLeaves(child.leaves, columns)));
+            } else {
+                out.add(new AggregateDisplayRowDto("GROUP", depth, child.label, Map.of()));
+                emitChildren(child, depth + 1, columns, out);
+                out.add(new AggregateDisplayRowDto("SUBTOTAL", depth, "Разом: " + child.label,
+                        subtotal(collectLeaves(child), columns)));
+            }
+        }
+    }
+
+    private static List<AggregateReportRow> collectLeaves(Node node) {
+        List<AggregateReportRow> acc = new ArrayList<>();
+        collectLeaves(node, acc);
+        return acc;
+    }
+
+    private static void collectLeaves(Node node, List<AggregateReportRow> acc) {
+        acc.addAll(node.leaves);
+        node.children.values().forEach(c -> collectLeaves(c, acc));
+    }
+
+    /** DATA-рядок: агрегати — комбінуються, решта — значення першого листа (однакові в межах групи). */
+    private static Map<String, Object> combineLeaves(List<AggregateReportRow> leaves, List<AggregateColumn> columns) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (AggregateColumn col : columns) {
+            String id = col.getId().toString();
+            if ("AGGREGATE".equals(col.getKind())) {
+                values.put(id, combineAggregate(col.getAggFunc(), leaves, id));
+            } else {
+                Object v = null;
+                for (AggregateReportRow r : leaves) {
+                    Object x = r.getColumnValues().get(id);
+                    if (x != null) { v = x; break; }
+                }
+                values.put(id, v);
+            }
+        }
+        return values;
+    }
+
+    /** SUBTOTAL/GRAND_TOTAL: підсумовуються лише стовпці-агрегати; решта — порожні. */
+    private static Map<String, Object> subtotal(List<AggregateReportRow> leaves, List<AggregateColumn> columns) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (AggregateColumn col : columns) {
+            if ("AGGREGATE".equals(col.getKind())) {
+                values.put(col.getId().toString(), combineAggregate(col.getAggFunc(), leaves, col.getId().toString()));
+            } else {
+                values.put(col.getId().toString(), null);
+            }
+        }
+        return values;
+    }
+
+    /** Комбінує значення стовпця-агрегата по листах: SUM/COUNT→сума, MIN→мін, MAX→макс, AVG→середнє. */
+    private static Object combineAggregate(String aggFunc, List<AggregateReportRow> leaves, String columnId) {
+        List<BigDecimal> vals = new ArrayList<>();
+        for (AggregateReportRow r : leaves) {
+            BigDecimal bd = toBigDecimal(r.getColumnValues().get(columnId));
+            if (bd != null) vals.add(bd);
+        }
+        if (vals.isEmpty()) return null;
+        return switch (aggFunc == null ? "SUM" : aggFunc) {
+            case "MIN" -> vals.stream().min(BigDecimal::compareTo).orElse(null);
+            case "MAX" -> vals.stream().max(BigDecimal::compareTo).orElse(null);
+            case "AVG" -> vals.stream().reduce(BigDecimal.ZERO, BigDecimal::add)
+                    .divide(BigDecimal.valueOf(vals.size()), 6, RoundingMode.HALF_UP);
+            default -> vals.stream().reduce(BigDecimal.ZERO, BigDecimal::add); // SUM, COUNT
+        };
+    }
+
+    private static String display(Object v) {
+        return v == null ? "" : v.toString();
     }
 
     // ── Mapping helpers ──────────────────────────────────────────────────────
