@@ -35,3 +35,9 @@ Thumbs.db
 
 # Claude Code internal files
 .claude/
+
+# Локальні дані та робочі документи — не комітити
+*.xlsx
+*.xls
+docs/
+Нова папка/
